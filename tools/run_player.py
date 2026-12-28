@@ -96,6 +96,7 @@ def main() -> int:
     parser.add_argument("--select-source", action="store_true", help="Choose or retry before launch (terminal only).")
     parser.add_argument("--upstream", type=Path, help="Dedicated pinned gEmuera checkout; required for native mode.")
     parser.add_argument("--n01-pack", type=Path, help="Opt in to a compiled native pack. Requires a CSV-only --game.")
+    parser.add_argument("--n01-bundle", type=Path, help="Use the verified RC resources in a controlled prebuilt run.")
     parser.add_argument("--n01-save-root", type=Path, help="Dedicated N01 store (default: .local/n01-saves).")
     parser.add_argument("--n01-sound-root", type=Path, help="Explicit trusted local sound directory for native audio assets.")
     parser.add_argument("--game", type=Path, help="Trusted game root; omitted uses the original integration fixture.")
@@ -158,6 +159,11 @@ def main() -> int:
         parser.error("--n01-save-root requires --n01-pack")
     if args.n01_pack is None and args.n01_sound_root is not None:
         parser.error("--n01-sound-root requires --n01-pack")
+    if args.n01_bundle:
+        if not prebuilt or not args.control or args.n01_sound_root or not os.getenv("PA_PACKAGE_SHA256"):
+            parser.error("--n01-bundle needs a controlled prebuilt run, PA_PACKAGE_SHA256 and the RC sound root")
+        if args.upstream.resolve().is_relative_to(args.n01_bundle.resolve()):
+            parser.error("Developer PA_NEXT must be separate from the immutable RC")
     if args.n01_pack is not None:
         if args.game is None:
             parser.error("--n01-pack requires an explicit CSV-only --game")
@@ -219,7 +225,10 @@ def main() -> int:
         if args.control is not None and (args.control.exists() or args.control.is_symlink() or any(
                 args.control.resolve().is_relative_to(p) for p in (game, store.resolve(), project))):
             parser.error("Use a fresh control endpoint outside the N01 inputs, host and save store")
-        selected = player_session(args.game, args.n01_pack, store, args.n01_sound_root)
+        if args.n01_bundle:
+            selected = launch.prepare(args.game, args.n01_pack, store, expected_sha256=os.environ["PA_PACKAGE_SHA256"])
+        else:
+            selected = player_session(args.game, args.n01_pack, store, args.n01_sound_root)
     options = []
     if args.fixture_checkpoints:
         options.append("--next-fixture-checkpoints")
@@ -265,6 +274,10 @@ def main() -> int:
             build_host(project, godot, dotnet, native_pack=session is not None)
         if session is not None:
             session.verify()
+            if args.n01_bundle:
+                from tools.signoff.package_rc import controlled_host
+                return controlled_host(args.n01_bundle, session, project, godot, render, options,
+                                       os.environ["PA_PACKAGE_SHA256"])
         command = host_command(project, godot, session.game if session else game, render, options)
         if session is not None:
             # Automated control runs keep their isolated settings. Interactive

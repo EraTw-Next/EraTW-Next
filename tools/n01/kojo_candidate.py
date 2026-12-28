@@ -1687,6 +1687,7 @@ class FullInventory:
     ordered_winners: dict | None = None
     verified_sites: frozenset = frozenset()
     original_intervals: tuple = ()
+    unsigned_events: frozenset = frozenset()
     symbols: object | None = None
     # W3 identity/evidence maps retain the real directory boundary and public actor proof.
     scopes: dict | None = None
@@ -1712,7 +1713,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     only. No resulting graph may be passed off as a linked native candidate.
     """
     from .batch import Build, game_inputs
-    from .kojo_delta import read_tree, OUTPUT
+    from .kojo_delta import read_tree, OUTPUT, unsigned_default
     from .symbols import Symbols
     from tools.authoring.validation import analyze, DiagnosticReport
     paths = game_inputs(root)
@@ -1737,6 +1738,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     books, meta = read_tree(root)
     selected_counter = counter_arm(books, digests, build.inactive_paths | set(build.inert)) if build else None
     owners, event_keys, blocked = {}, {}, []
+    unsigned_events = set()
     scopes, public_actor_nos = {}, {}
     shared_rows = [dict(f, status='added', book_type=book.category)
                    for book in books if book.active for f in book.functions]
@@ -1753,6 +1755,8 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
                 scopes[loc] = ('unassigned', book.directory)
             if f['kind'] == 'event' and not f['conflict'] and book.active:
                 event_keys[loc] = ('kojo', book.actor, book.author, 'event', f['key'], '')
+                if unsigned_default(book):
+                    unsigned_events.add((loc, event_keys[loc]))
     del books
     for path in meta['unnumbered']:
         blocked.append((path, 1, 'unassigned author'))
@@ -2011,6 +2015,7 @@ def full_inventory(root, build, profile, ledger, gaps, events, report):
     xml_pages, table_pages = _registered_pages(root, digests) if build is not None else ({}, {})
     return FullInventory(
         manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys, frozen_targets=frozen_targets,
+        unsigned_events=frozenset(unsigned_events),
         counter_arm=selected_counter,
         gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,
         ordered_winners=winners, verified_sites=frozenset(verified_sites),
@@ -2237,7 +2242,7 @@ def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_
         result.update(build_ok=False, phase_a_passed=False, complete=False)
         return report_result(result)
     try:
-        _, pending, _ = _full_gate()
+        _, pending, *_ = _full_gate(new)
         conflicts = [(path, unit.header.line) for path, group in build.files.items() for unit in group
                      if (path, unit.header.line) in pending]
         report['non_executable_intervals'] = len(pending)

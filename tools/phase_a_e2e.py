@@ -2,15 +2,16 @@
 request (entry/launch, seed, scene, ordered steps, isolated store and preset), then each
 JSON step on stdin. Emit one flushed observation line per step; EOF closes that isolated session. Keep native handles in evidence, not observable fields."""
 from __future__ import annotations
-import argparse, hashlib, json, os, shutil, stat, subprocess, sys, tempfile
+import argparse, hashlib, json, os, stat, subprocess, sys
 from pathlib import Path
-from contextlib import ExitStack, contextmanager
 ROOT = Path(__file__).resolve().parents[1]
 if not __package__: sys.path.insert(0, str(ROOT))
 from tools.authoring.document import AuthoringError, Edit, SourceDocument
 from tools.n01.scan_routes import scan_author_slots, scan_routes
+from tools.n01 import publication as gate
+from tools.n01.binary_pack import LIMIT as MAX_BYTES, MAGIC
 
-FORMAT, MAX_BYTES = "ETWKJ001", 171_000_000
+FORMAT = MAGIC.decode("ascii")
 SEEDS = (4981, 261127)
 def _status(status, reason, **details): return dict(status=status, reason=reason, **details)
 def _is_link(path):
@@ -22,25 +23,25 @@ def _is_link(path):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
-def check_package(package, expected_sha256=None):
-    if package is None: return _status("UNVERIFIED", "package-not-supplied", identity=None)
+def check_package(package, expected_sha256=None, *, game=None, bundle=None):
+    if not package:
+        return _status("UNVERIFIED", "package-not-supplied", identity=None)
     path = Path(package)
     try:
-        if _is_link(path) or not stat.S_ISREG(path.lstat().st_mode):
-            return _status("FAIL", "package-is-symlink" if _is_link(path) else "package-not-regular-file", path=str(path), identity=None)
-        with path.open("rb") as f:
-            header = f.read(8).decode("ascii", errors="replace")
-            f.seek(0)
-            identity = dict(format=header, bytes=os.fstat(f.fileno()).st_size, sha256=hashlib.file_digest(f,"sha256").hexdigest(), expected_sha256=expected_sha256)
-    except OSError as exc:
-        return _status("FAIL", "package-unreadable", path=str(path), detail=str(exc), identity=None)
-    if header != FORMAT: status, reason = "FAIL", "package-format"
-    elif expected_sha256 is None: status, reason = "UNVERIFIED", "expected-sha256-not-supplied"
-    elif not isinstance(expected_sha256, str) or len(expected_sha256) != 64 or set(expected_sha256.lower()) - set("0123456789abcdef"):
-        status, reason = "FAIL", "expected-sha256-invalid"
-    elif identity["sha256"] != expected_sha256.lower(): status, reason = "FAIL", "package-sha256-mismatch"
-    else: status, reason = "PASS", "package-identity-and-sha256-match"
-    return _status(status, reason, path=str(path), identity=identity)
+        if bundle is not None:
+            from tools.signoff.package_rc import verified_runtime
+            report, _, _ = verified_runtime(path, expected_sha256, bundle, game)
+        else:
+            report = gate.verify_candidate(path, expected_sha256, game=game)
+    except (gate.Unverified, OSError) as exc:
+        return _status("UNVERIFIED", str(exc), path=str(path), identity=None)
+    except (ValueError, TypeError, KeyError) as exc:
+        return _status("FAIL", str(exc), path=str(path), identity=None)
+    identity = dict(format=report["format"], bytes=report["fileBytes"], sha256=report["packageSha256"],
+                    expected_sha256=expected_sha256, scriptUpperBound=report["scriptUpperBound"])
+    return _status("PASS", "verified formal candidate", path=str(path), identity=identity)
+
+
 def check_routes(root, routes):
     if root is None or routes is None: return _status("UNVERIFIED", "routes-not-supplied", scan=None)
     scan = scan_routes(root, routes)
@@ -94,10 +95,17 @@ def check_size(total_size=None, *, source=None, limit=MAX_BYTES):
     return (_status("PASS", "total-size-within-limit", bytes=total_size, limit=limit) if total_size <= limit
             else _status("FAIL", "total-size-over-limit", bytes=total_size, limit=limit))
 def preflight(root=None, routes=None, package=None, expected_sha256=None, hook_contract=None, total_size=None, *,
-              package_path=None, route_root=None, route_json=None, hook_checker=None, total_bytes=None):
+              package_path=None, route_root=None, route_json=None, hook_checker=None, total_bytes=None, game=None, bundle=None):
     package = package_path if package is None else package
-    checks = dict(package=check_package(package, expected_sha256), hooks=check_hook_contract(hook_contract, hook_checker),
-                  size=check_size(total_bytes if total_size is None else total_size, source=package),
+    admission = check_package(package, expected_sha256, game=game, bundle=bundle)
+    actual = (admission["identity"] or {}).get("scriptUpperBound")
+    provided = total_bytes if total_size is None else total_size
+    size = check_size(actual)
+    if type(provided) is int and provided > MAX_BYTES:
+        size = check_size(provided)
+    elif provided is not None and actual is not None and provided != actual:
+        size = _status("FAIL", "supplied size differs from verified script payload")
+    checks = dict(package=admission, hooks=check_hook_contract(hook_contract, hook_checker), size=size,
                   routes=check_routes(route_root if root is None else root, route_json if routes is None else routes))
     statuses = {v["status"] for v in checks.values()}
     return dict(format=FORMAT, status=next(s for s in ("FAIL", "UNVERIFIED", "PASS") if s in statuses), checks=checks,
@@ -188,28 +196,6 @@ def story_roundtrip(path, offset, encoding, *, evidence=None):
         evidence.update(result)
     return doc.revision
 
-@contextmanager
-def capture(driver, request, directory):
-    directory.mkdir()
-    preset = request["preset"]
-    if preset: request["preset"] = str(shutil.copyfile(preset, directory / "initial.sav"))
-    request["store"] = str(directory)
-    if request["side"] == "NEXT":
-        request["launch"] = [sys.executable, "-B", str(Path(__file__).resolve()), "--native-instance", request["entry"], request["game"], request["package"], str(directory)]
-    command = ([sys.executable, "-B", "-X", "utf8"] if driver.suffix.lower() == ".py" else []) + [str(driver.resolve())]
-    # EDGE_VERIFY: actual REF and NEXT observers must expose GUI controls, source spans and nondestructive full RNG snapshots via this stdio boundary.
-    with subprocess.Popen(command, cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8") as proc:
-        with proc.stdin as feed:
-            print(json.dumps(request), file=feed, flush=True)
-            def frames():
-                for step in request["steps"]:
-                    print(json.dumps(step), file=feed, flush=True)
-                    line = proc.stdout.readline()
-                    need(line, f"{request['side']}/{step}: observer returned no frame")
-                    yield json.loads(line)
-            yield frames()
-        need(not proc.stdout.read().strip() and proc.wait() == 0, f"{request['side']}: observer did not close cleanly")
-
 def compare(scene, seed, steps, left, right, identity, preset, pools, actors, ran=None):
     left, right = iter(left), iter(right)
     snapshots, instances = {}, {"REF": [], "NEXT": []}
@@ -273,11 +259,17 @@ def main(argv=None):
         from tools.modern_entry import verify_modern_entries
         from tools.n01.launch import prepare
         from tools.run_player import host_command
-        host, game, package, store = map(Path, sys.argv[2:])
+        from tools.signoff.package_rc import controlled_host
+
+        host, game, package, store = map(Path, sys.argv[2:6])
         verify_modern_entries(host)
-        with prepare(game, package, store/"saves") as session:
-            options = ["--next-control=" + str(store/"control"), "--next-trial-acceptance"]
-            return session.run(host_command(host, os.environ["GODOT_BIN"], session.game, [], options), cwd=host, env=session.env)
+        options = ["--next-control=" + str(store/"control"), "--next-trial-acceptance"]
+        bundle, pin = sys.argv[6:] if len(sys.argv) != 6 else (None, None)
+        godot = os.environ["GODOT_BIN"]
+        with prepare(game, package, store/"saves", expected_sha256=pin) as session:
+            if bundle:
+                return controlled_host(Path(bundle), session, host, godot, [], options, pin)
+            return session.run(host_command(host, godot, session.game, [], options), cwd=host, env=session.env)
     p = argparse.ArgumentParser(description=__doc__)
     for flag in ("root", "routes", "hook-contract", "ref-driver", "next-driver", "story", "preset", "sources", "inputs", "source","out","package"):
         p.add_argument("--"+flag, type=Path)
@@ -288,75 +280,63 @@ def main(argv=None):
     if pa: p.set_defaults(sources=Path(pa)/"W1/sources.csv", out=Path(pa)/"W5", package=Path(pa)/"W4/native.etw")
     p.add_argument("--measure-final", action="store_true", help="Run the existing eight-window final benchmark on this candidate")
     for flag, typ in (("expected-sha256",str),("total-size",int),("offset",int),("encoding",str)): p.add_argument("--"+flag,type=typ)
-    p.set_defaults(encoding="cp932")
+    p.add_argument("--godot", type=Path, default=os.getenv("GODOT_BIN"))
+    p.add_argument("--timeout", type=float, default=15)
+    p.add_argument("--preflight", action="store_true")
+    p.set_defaults(encoding="cp932", expected_sha256=os.getenv("PA_PACKAGE_SHA256"),
+                   offset=os.getenv("PA_STORY_OFFSET"), story=os.getenv("PA_STORY"), preset=os.getenv("PA_PRESET"),
+                   ref_driver=os.getenv("PA_REF_DRIVER"), next_driver=os.getenv("PA_NEXT_DRIVER"))
     p.add_argument("--seeds", type=int, nargs=2, default=SEEDS)
     p.add_argument("--author", action="append", help="actor/slot; 4–5 samples, including 120/default, 120/overseas, 97/1")
     args = p.parse_args(argv)
-    if any(x is not None for x in (args.root, args.routes, args.hook_contract, args.total_size)) or (args.expected_sha256 and not args.ref_driver):
-        report = preflight(args.root,args.routes,args.package,args.expected_sha256,args.hook_contract,args.total_size)
-        print(json.dumps(report, ensure_ascii=False))
-        return {"PASS":0, "FAIL":1, "UNVERIFIED":2}[report["status"]]
-    authors = args.author or ["120/default","120/overseas","97/1","72/0"]
-    if tuple(args.seeds) != SEEDS or not (4 <= len(set(authors)) == len(authors) <= 5 and {"120/default","120/overseas","97/1"} <= set(authors)):
-        p.error("W5 requires both fixed seeds and 4–5 distinct representative GUI slots")
-    gaps, done, ran, pools, actors = [], [], set(), {s:set() for s in POOLS}, {}
-    scenes = {**ACTIONS, **{"gui-"+a:"menu enter dispatch body-or-silence return exit cold-read public-callback mod-A mod-B" for a in authors}}
-    story_bytes = {}
+    if args.preflight or any(x is not None for x in (args.root, args.routes, args.hook_contract, args.total_size)):
+        report = preflight(args.root, args.routes, args.package, args.expected_sha256, args.hook_contract,
+                           args.total_size, game=args.game, bundle=args.bundle)
+    else:
+        report = end_to_end(args)
+    print(json.dumps(report, ensure_ascii=False))
+    return {"PASS": 0, "FAIL": 1, "UNVERIFIED": 2}[report["status"]]
+
+
+def end_to_end(args):
+    from tools.signoff import live_bridge, package_rc
+    report = dict(status="UNVERIFIED", completed=[], seeds=[], missing=[])
     try:
-        try:
-            story = story_roundtrip(args.story, args.offset, args.encoding, evidence=story_bytes)
-            done.append("U70728-byte")
-        except (Gap, AuthoringError, OSError) as e:
-            gaps.append(str(e)); story = None
-        if args.package and args.package.is_file() and args.sources and args.inputs:
-            routes = scan_author_slots(args.package, args.sources, args.inputs, source=args.source)
-            if routes["exit_code"] == 1: raise Difference("W4 route failure: "+str(routes.get("first_gap",routes["summary"])))
-            if routes["exit_code"] or not routes["denominator"]["match"] or routes["summary"]["author_body_missing"]: gaps.append("W4: routes incomplete")
-            else: done.append("W4-routes")
-        else: gaps.append("W4: --package/--sources/--inputs")
-        if args.measure_final and args.package and args.package.is_file():
-            code = subprocess.call([sys.executable, "-B", str(ROOT/"tools/benchmark_kojo.py"), "--package", str(args.package), "--stage", "final"])
-            if code == 1: raise Difference("final performance limits exceeded")
-            if code: gaps.append("final performance: UNVERIFIED")
-            else: done.append("final-performance")
-        else: gaps.append("final performance: --measure-final with real candidate")
-        entries = (args.reference, args.host, args.bundle, args.game, args.package, args.ref_driver, args.next_driver)
-        if args.out and all(x and x.exists() for x in entries):
-            pkg = digest(args.package)
-            if args.expected_sha256: diff(args.expected_sha256.lower(), pkg, "W4/pinned-package")
-            diff(pkg, digest(args.bundle/"mount/n01/native.etw"), "W4/package")
-            dll = ".godot/mono/temp/bin/Debug/gemuera-c#.dll"
-            diff(digest(args.host/dll), digest(args.bundle/"host"/dll), "W4/host")
-            identity = {"REF": digest(args.reference), "NEXT": pkg}
-            if os.environ.get("PA_REF_SHA256"): diff(os.environ["PA_REF_SHA256"].lower(), identity["REF"], "reference executable")
-            args.out.mkdir(parents=True, exist_ok=True)
-            folder = Path(tempfile.mkdtemp(dir=args.out.resolve(), prefix="paired-"))
-            for scene, actions in scenes.items():
-                for seed in SEEDS:
-                    try:
-                        if scene == "U70728": need(story, "no verified U70728 .story/offset")
-                        preset = args.preset if scene in POOLS else None
-                        with ExitStack() as stack:
-                            rows = []
-                            for side, driver in (("REF", args.ref_driver),("NEXT", args.next_driver)):
-                                req = dict(side=side, scene=scene, seed=seed, steps=["start",*actions.split()], preset=preset, identity=identity[side], storySha256=story, story=str(args.story.resolve()) if args.story else None, entry=str((args.reference if side == "REF" else args.host).resolve()), source=str(args.source.resolve()) if args.source else None, package=str(args.package.resolve()), game=str(args.game.resolve()), bundle=str(args.bundle.resolve()))
-                                rows.append(stack.enter_context(capture(driver, req, folder/f"{len(done)}-{seed}-{scene.replace('/','_')}-{side}")))
-                            compare(scene,seed,actions.split(),*rows,identity,digest(preset) if preset else None,pools,actors,ran)
-                        done.append(f"{scene}/{seed}")
-                    except (KeyError, ValueError, TypeError, OSError) as e:
-                        gaps.append(f"{scene}/{seed}: {e}")
-            for scene, count in POOLS.items():
-                if len(pools[scene]) != count: gaps.append(f"{scene}: {len(pools[scene])}/{count} distinct natural pool sites")
-            if len(set(actors.values())) != len(authors): gaps.append("GUI: repeated or absent actor/slot")
-        else: gaps.append("UNVERIFIED paired scenes: "+", ".join(scenes))
-    except Difference as e:
-        print(json.dumps(dict(status="FAIL", firstDifference=str(e), completed=done, seeds=sorted(ran),
-                              storyBytes=story_bytes or None), ensure_ascii=False)); return 1
-    except (KeyError, ValueError, OSError) as e:
-        gaps.append(str(e))
-    print(json.dumps(dict(status="UNVERIFIED" if gaps else "PASS", completed=done, seeds=sorted(ran),
-                          storyBytes=story_bytes or None, missing=gaps), ensure_ascii=False))
-    return 2 if gaps else 0
+        if args.story and args.offset is not None:
+            report["storyBytes"] = {}
+            story_roundtrip(args.story, args.offset, args.encoding, evidence=report["storyBytes"])
+            report["completed"].append("U70728-byte")
+        need(args.game and (args.game/"CSV").is_dir(), "missing PA_GAME/CSV")
+        candidate, _, _ = package_rc.verified_runtime(args.package, args.expected_sha256, args.bundle, args.game, source=args.source)
+        gate.check_inputs(candidate, args.source, args.inputs, args.sources)
+        scan = scan_author_slots(args.package, args.sources, args.inputs, source=args.source)
+        diff(candidate["w4"], gate.route_proof(scan), "W4/verified selector scan")
+        report["completed"].append("W4-routes")
+        if args.measure_final:
+            env = dict(os.environ, PA_BUNDLE=str(args.bundle), PA_GAME=str(args.game), PA_SOURCE=str(args.source))
+            for key, path in (("PA_REF", args.reference), ("PA_NEXT", args.host), ("GODOT_BIN", args.godot)):
+                if path:
+                    env[key] = str(path)
+            code = subprocess.call([sys.executable, "-B", str(ROOT/"tools/benchmark_kojo.py"),
+                                    "--package", str(args.package), "--expected-sha256", args.expected_sha256,
+                                    "--stage", "final"], env=env, stdout=sys.stderr)
+            if code == 1:
+                raise Difference("final performance failed")
+            need(code == 0, "final performance unverified")
+        live = live_bridge.run(args)
+        live["completed"].append("W4-routes")
+        if args.measure_final:
+            live["completed"].append("final-performance")
+        elif live["status"] != "FAIL":
+            live["status"] = "UNVERIFIED"
+            live.setdefault("missing", []).append("final performance requires --measure-final")
+        return live
+    except (Gap, gate.Unverified, AuthoringError, OSError) as exc:
+        report["missing"].append(str(exc))
+    except (Difference, ValueError, KeyError, TypeError) as exc:
+        report.update(status="FAIL", firstDifference=str(exc))
+    return report
+
 
 if __name__ == "__main__":
     sys.exit(main())

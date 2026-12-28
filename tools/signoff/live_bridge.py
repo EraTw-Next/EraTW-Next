@@ -12,6 +12,8 @@ from pathlib import Path
 
 if not __package__: sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools import phase_a_e2e as w5
+from tools.n01 import publication as gate
+from tools.signoff import package_rc as rc
 SIDES = ("REF", "NEXT")
 AUTHORS = ("120/default", "120/overseas", "97/1", "72/0")
 GUI = "menu enter dispatch body-or-silence return exit cold-read public-callback mod-A mod-B"
@@ -110,9 +112,13 @@ def paired(requests, drivers, folder, identity, preset_hash, pools, actors, ran,
             if req.get("preset"): req["preset"] = str(shutil.copyfile(req["preset"], store / "initial.sav"))
             env = dict(os.environ)
             if side == "NEXT":
-                env["GODOT_BIN"] = req.get("godot") or env.get("GODOT_BIN") or str(Path(req["bundle"]) / "engine/Godot_v4.7-stable_mono_win64.exe")
+                if req.get("source"):
+                    env["PA_SOURCE"] = req["source"]
+                env["GODOT_BIN"] = req.get("godot") or env.get("GODOT_BIN") or str(rc.engine_path(Path(req["bundle"])))
                 req["launch"] = [sys.executable, "-B", str(Path(w5.__file__).resolve()), "--native-instance",
                                  req["entry"], req["game"], req["package"], req["store"]]
+                if req.get("requireLive"):
+                    req["launch"].extend([req["bundle"], req["identity"]])
             driver = Path(drivers[side]).resolve()
             cmd = ([sys.executable, "-B", "-X", "utf8"] if driver.suffix.lower() == ".py" else []) + [str(driver)]
             trace = stack.enter_context((store / "frames.jsonl").open("x", encoding="utf-8"))
@@ -149,32 +155,26 @@ def paths(args):
     bundle = args.bundle
     mounted = bundle / "mount/n01/native.etw" if bundle else None
     package = args.package or (Path(os.environ["PA_OUT"]) / "W4/native.etw" if os.getenv("PA_OUT") else mounted)
-    host = args.host or (bundle / "host" if bundle else None)
-    engine = bundle / "engine/Godot_v4.7-stable_mono_win64.exe" if bundle else None
-    if bundle and args.godot and (bundle / "engine" / args.godot.name).is_file():
-        engine = bundle / "engine" / args.godot.name
-    godot = args.godot or engine
-    dll = Path(".godot/mono/temp/bin/Debug/gemuera-c#.dll")
-    files = {"PA_REF":args.reference, "native.etw":package, "PA_BUNDLE/mount":mounted,
-             "PA_REF_DRIVER":args.ref_driver, "PA_NEXT_DRIVER":args.next_driver, "GODOT_BIN":godot,
-             "bundle engine":engine, "PA_NEXT host":host/dll if host else None,
-             "bundle host":bundle/"host"/dll if bundle else None}
-    missing = [k for k, v in files.items() if not v or not v.is_file()]
-    if not bundle or not bundle.is_dir(): missing.append("PA_BUNDLE")
-    if not args.game or not (args.game/"CSV").is_dir(): missing.append("PA_GAME/CSV")
+    required = {"PA_REF": args.reference, "native.etw": package, "PA_REF_DRIVER": args.ref_driver,
+                "PA_NEXT_DRIVER": args.next_driver}
+    missing = [k for k, v in required.items() if not v or not v.is_file()]
+    if not bundle or not bundle.is_dir():
+        missing.append("PA_BUNDLE")
+        if not args.godot:
+            missing.append("GODOT_BIN")
+    if not args.game or not (args.game/"CSV").is_dir():
+        missing.append("PA_GAME/CSV")
     w5.need(not missing, "missing: " + ", ".join(missing))
-    w5.need(set(args.game.iterdir()) == {args.game/"CSV"}, "PA_GAME not CSV-only")
-    w5.need(package.name.lower() == "native.etw" and args.expected_sha256, "formal native.etw and independent SHA-256 required")
-    check = w5.check_package(package, args.expected_sha256)
-    if check["reason"] == "package-sha256-mismatch": raise w5.Difference(check["reason"])
-    w5.need(check["status"] == "PASS", check["reason"])
-    pin = check["identity"]["sha256"]
-    w5.diff(pin, w5.digest(mounted), "mounted package digest")
-    receipt = json.loads(Path(str(package)+".report.json").read_text(encoding="utf-8-sig"))
-    w5.need(receipt.get("bootable") is True and receipt.get("titleBound") is True and receipt.get("compiledUnits", 0) > 0
-            and receipt.get("fileBytes") == package.stat().st_size and package.stat().st_size >= 128, "no bootable same-size formal package receipt")
-    for left, right, label in ((host/dll,bundle/"host"/dll,"host"), (godot,engine,"engine")):
-        if not left.samefile(right): w5.diff(w5.digest(left), w5.digest(right), label+" digest")
+    try:
+        report, runtime, stamp = rc.verified_runtime(package, args.expected_sha256, bundle, args.game,
+                                                    source=getattr(args, "source", None))
+        host, godot = args.host or runtime/"host", args.godot or rc.engine_path(runtime)
+        rc.verify_host_selection(host, godot, stamp)
+    except gate.Unverified as exc:
+        raise w5.Gap(str(exc)) from exc
+    except ValueError as exc:
+        raise w5.Difference(str(exc)) from exc
+    pin = report["packageSha256"]
     identity = {"REF": w5.digest(args.reference), "NEXT": pin}
     if os.getenv("PA_REF_SHA256"): w5.diff(os.environ["PA_REF_SHA256"].lower(), identity["REF"], "REF digest")
     return package, host, godot, identity
@@ -193,13 +193,20 @@ def main(argv=None):
     p.add_argument("--timeout", type=float, default=15)
     p.add_argument("--seeds", nargs=2, type=int, default=w5.SEEDS)
     p.add_argument("--author", action="append")
-    args = p.parse_args(argv)
+    report = run(p.parse_args(argv))
+    print(json.dumps(report, ensure_ascii=True))
+    return {"PASS":0, "FAIL":1, "UNVERIFIED":2}[report["status"]]
+
+
+def run(args):
     done, ran, actors, pools = [], set(), {}, {s:set() for s in w5.POOLS}
     report = dict(status="UNVERIFIED", completed=done)
     try:
         package, host, godot, identity = paths(args)
         w5.need(args.story and args.story.suffix.lower()==".story", "missing original CP932 .story")
-        story = w5.story_roundtrip(args.story, args.offset, args.encoding)
+        report["packageSha256"] = identity["NEXT"]
+        report["storyBytes"] = {}
+        story = w5.story_roundtrip(args.story, args.offset, args.encoding, evidence=report["storyBytes"])
         done.append("U70728-byte")
         authors = args.author or AUTHORS
         w5.need(tuple(args.seeds)==w5.SEEDS and 4 <= len(set(authors)) == len(authors) <= 5
@@ -230,8 +237,7 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError, w5.AuthoringError) as exc:
         report["missing"] = [str(exc)]
     report["seeds"] = sorted(ran)
-    print(json.dumps(report, ensure_ascii=True))
-    return {"PASS":0, "FAIL":1, "UNVERIFIED":2}[report["status"]]
+    return report
 
 
 if __name__ == "__main__":

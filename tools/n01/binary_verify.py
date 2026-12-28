@@ -144,6 +144,25 @@ class PackageView:
               'PACK_ROUTE', f'leaf block={root[6]}')
         return rows
 
+    def layout(self):
+        from .binary_pack import layout_bytes
+        sizes = [0]*8
+        for row in self.blocks.values():
+            sizes[row[1]] += row[5]
+        return layout_bytes(self.blocks[1][4], sizes, len(self.blocks))
+
+    def routes(self):
+        """Decode six-part keys from symbol pages and actual leaf rows, including unsigned authors."""
+        graph = _Graph(self, ())
+        for block, row in self.blocks.items():
+            if row[1] == 5:
+                for value in records(self.block(block)):
+                    graph.catalog_record(5, value)
+        for page in range(len(self.keys)):
+            for row in self.leaf(page):
+                d, a, c, e, v = graph.route_symbols(row)
+                yield (d, row[1], a, c, e, v), row[6:]
+
     def resolve(self, key):
         page = bisect_right(self.keys, key)-1
         if page < 0:
@@ -187,7 +206,8 @@ def _operator(op, args):
 
 
 class _Graph:
-    def __init__(self, view, grants):
+    def __init__(self, view, grants, observe=None):
+        self.observe = observe
         self.view, self.grants = view, grants
         self.symbols, self.signatures, self.bindings = {}, {}, {}
         self.nodes, self.entries, self.counts = {}, {}, {}
@@ -201,6 +221,10 @@ class _Graph:
     def symbol(self, n, role):
         _need(n in self.symbols and self.symbols[n][0] == role, detail=f'symbol={n} role={role}')
         return self.symbols[n][1]
+
+    def route_symbols(self, row):
+        return tuple(self.symbol(n, role) if n or role not in (2, 5) else ''
+                     for role, n in enumerate((row[0], *row[2:6]), 1))
 
     def data_ref(self, key, kind):
         b, r = key
@@ -431,7 +455,7 @@ class _Graph:
 
     def target(self, ref, pure):
         _need(ref in self.entries and (not pure or self.entries[ref][0] == 3), detail=f'call={ref}')
-        if self.wide:
+        if self.wide or self.observe:
             self.parents.setdefault(ref, set()).add(self.start)
         return self.entries[ref][1:3]
 
@@ -486,11 +510,14 @@ class _Graph:
             types.append(tag)
         return types[0]
 
-    def template(self, r):
+    def template(self, r, say=None):
         for _ in range(r.u()):
             tag = r.u(1)
             if tag == 1:
-                self.data_ref(r.ref(), 3)
+                ref = r.ref()
+                self.data_ref(ref, 3)
+                if say and self.observe and ref != (0, 0):
+                    self.observe.literal(say, ref)
             elif tag == 2:
                 _need(self.expr(r))
                 fmt = r.u()
@@ -547,7 +574,7 @@ class _Graph:
                 edges.append(ref)
         _need(not self.pure or tag in (2, 5, 6, 7), detail='impure body')
         if tag == 1:
-            self.template(r)
+            self.template(r, key)
             style = r.u()
             if style:
                 self.binding(style, (6,), 4)
@@ -932,8 +959,7 @@ class _Graph:
         methods = {(g.parameters[2:], g.result) for g in self.grants if g.mode == 5 and g.result in (1, 2)}
         for page in range(len(view.keys)):
             for row in view.leaf(page):
-                key = tuple(self.symbol(n, role) if n or role not in (2, 5) else ''
-                            for role, n in enumerate((row[0], *row[2:6]), 1))
+                key = self.route_symbols(row)
                 ref = row[6:]
                 if key[2] == 'compat':
                     _need(ref in legacy, 'PACK_CAPABILITY', 'compat route targets core')
@@ -1016,6 +1042,9 @@ class _Graph:
                         self.large.add(parent)
                         pending.append(parent)
 
+        if self.observe:
+            self.observe.collect(self, covered)
+
 
 def _legacy_frame_profile(grants):
     if any(g.name.startswith('frame.') and g.name.endswith(('.bind', '.lend', '.offset', '.captures')) for g in grants):
@@ -1050,7 +1079,8 @@ def native_profile(view, tables):
     return grants, sites
 
 
-def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, compat=(), native=False) -> dict:
+def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, compat=(), native=False,
+                   observe=None, layout=None) -> dict:
     """Full import. Caller can independently pin the CSV set; bindings always require grants."""
     view = PackageView.__new__(PackageView)
     view._open(BytesIO(data))
@@ -1067,13 +1097,15 @@ def verify_package(data: bytes, *, grants=(), tables=None, source_digests=None, 
         if any(g.name.startswith('frame.') and g.limit == 512 for g in grants):
             expected = _legacy_frame_profile(expected)
         _need((expected, sites) == (grants, compat), 'PACK_CAPABILITY', 'untrusted site')
-    graph = _Graph(view, grants)
+    graph = _Graph(view, grants, observe)
     try:
         graph.verify(tuple(compat))
     except UnicodeDecodeError as exc:
         raise ValueError(f'PACK_DECODE: invalid UTF-8 at {exc.start}') from exc
     if source_digests is not None:
         source_digests.update((path, value.hex()) for path, value in graph.paths.items())
+    if layout is not None:
+        layout.update(view.layout(), entryCount=len(graph.entries), routeEntries=sum(r[7] for r in view.roots))
     digest = sha256(data).hexdigest()
     return dict(view.header_identity, packageSha256=digest, sourceManifestSha256=graph.sources.hexdigest(),
                 contentRevision=digest)

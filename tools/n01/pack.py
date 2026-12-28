@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+from io import StringIO
 from collections import defaultdict
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from hashlib import sha256
@@ -389,53 +391,46 @@ def _publish(output: Path, data: bytes) -> None:
 
 def _full_gate(root):
     """Resolve source and event evidence. Gaps are exclusions, not compilation failures."""
-    import csv
-    import io
-    from .binary_pack import frozen_table
-    from .trace_sources import output_root
-    evidence = output_root() / 'W1'
-    with (evidence / 'sources.csv').open(encoding='utf-8-sig', newline='') as f:
-        rows = list(csv.DictReader(f))
-    with (evidence / 'missing.csv').open(encoding='utf-8-sig', newline='') as f:
-        missing = list(csv.DictReader(f))
-    functions = frozen_table('04-functions-2595.csv', 2595,
-                             '8eef6fb7580df11cdf469dc83353498bf3291edb2fed6dee1ca783812ee391f7')
-    events = frozen_table('04-events-123.csv', 123,
-                          '4f55e788454cac6aa65ca32b176b40e69f90ae5263bd14a0802d5bf1766fe5cf')
-    for row in events:
-        if int(row['共因组']) in (13, 19, 29, 46, 47):
-            row['分层'] = 'Tier 2'
-    effective = io.StringIO(newline='')
-    writer = csv.DictWriter(effective, fieldnames=list(events[0]))
-    writer.writeheader()
-    writer.writerows(events)
-    if sha256(effective.getvalue().encode('utf-8-sig')).hexdigest() != (
-            '0ae74b2019d47e19302e9187c69eca370cb2b04f3a1c18b0caeb50a868fb6612'):
-        raise ValueError('D6: effective projection drift')
+    from . import trace_sources as w1
+    from .kojo_relink import plan
+
+    tables, files, event_links, _ = w1.original_inputs(w1.input_root(), root)
+    functions = tables['04-functions-2595.csv'][1]
+    events = w1.effective_events(tables)
+    evidence = w1.output_root() / 'W1'
+    ledger = {}
+
+    def read(name, columns):
+        raw = (evidence / name).read_bytes()
+        ledger[name] = sha256(raw).hexdigest()
+        reader = csv.DictReader(StringIO(raw.decode('utf-8-sig'), newline=''))
+        if reader.fieldnames != columns:
+            raise ValueError(f'W1: incompatible columns: {name}')
+        result = list(reader)
+        if any(None in r or None in r.values() for r in result):
+            raise ValueError(f'W1: malformed record: {name}')
+        return result
+
+    rows = read('sources.csv', w1.OUT_FIELDS)
+    missing = read('missing.csv', w1.MISSING_FIELDS)
     by_id = {r['function_id']: r for r in rows}
     if len(rows) != len(by_id) or set(by_id) != {r['函数ID'] for r in functions}:
         raise ValueError('W1: incomplete or duplicate source ledger')
-    reasons = defaultdict(list)
-    for r in missing:
-        if r['function_id'] not in by_id or any(r[k] != by_id[r['function_id']][k] for k in (
-                'source_path', 'first_line', 'last_line', 'source_sha256', 'source_byte_start', 'source_byte_end')):
-            raise ValueError('W1: missing row does not match the source ledger')
-    absent = {r['function_id'] for r in missing}
-    if len(absent) != len(missing) or absent != {r['function_id'] for r in rows if r['status'] == 'MISSING'}:
+    if missing != [{k: r[k] for k in w1.MISSING_FIELDS} for r in rows if r['status'] == 'MISSING']:
         raise ValueError('W1: inconsistent missing ledger')
     for f in functions:
         fid = f['函数ID']
-        r = by_id[fid]
-        if (r['source_path'], r['first_line'], r['last_line']) != (f['路径相对4.981'], f['首行'], f['末行']):
-            raise ValueError(f'W1 source identity drift: {fid}')
-        if (r['actor'], r['author'], r['entry']) != (f['角色'], f['作者'], f['函数']):
-            raise ValueError(f'W1 source owner drift: {fid}')
-    from .kojo_relink import plan
-    from .trace_sources import TABLES
-    frozen_files = {r['路径相对4.981']: r['源SHA256'].lower() for r in
-                    frozen_table('04-files-180.csv', *TABLES['04-files-180.csv'])}
-    if any(frozen_files.get(r['source_path']) != r['source_sha256'] for r in rows):
-        raise ValueError('W4: source SHA differs from D2')
+        source = files[f['文件ID']]
+        start, end = w1.interval_for_lines(source, int(f['首行']), int(f['末行']))
+        expected = dict(file_id=source.file_id, source_path=source.path, source_sha256=source.actual_sha256,
+                        first_line=str(int(f['首行'])), last_line=str(int(f['末行'])), source_byte_start=str(start),
+                        source_byte_end=str(end), source_bytes=str(end-start), source_chars=str(int(f['字符'])),
+                        actor=f['角色'], author=f['作者'], entry=f['函数'],
+                        event_rows='|'.join(map(str, event_links.get(fid, ()))))
+        if (w1.normalize_path(source.path) != w1.normalize_path(f['路径相对4.981'])
+                or any(by_id[fid][k] != v for k, v in expected.items())):
+            raise ValueError(f'W1: original interval/owner drift: {fid}')
+    reasons = defaultdict(list)
     links = plan(root, rows, events)
     for r in rows:
         fid, status = r['function_id'], r['status']
@@ -456,25 +451,27 @@ def _full_gate(root):
         reasons[path, first].append((last, 'D6:' + r['跳过CSV行'], r['分层']))
         print(f"D6 non-executable {r['跳过CSV行']} {r['分层']} {r['作者']} {r['入口']} {path}:{first}-{last}",
               file=sys.stderr)
-    return rows, reasons, events, links
+    return rows, reasons, events, links, tables['rev23.files.csv'][1], ledger
 
 
-def _full_build(root, output, method_source, *, grants=(), compat=()):
+def _compile_full(root, output, method_source, evidence, grants, compat, formal, scripts):
+    from . import launch, publication as pub
+    from .trace_sources import input_root, output_root
     from .binary_pack import LIMIT, full_layout, routing_table
     from .w4_abcd_facade import prepare_inventory, publish
     from tools.authoring import validation
-    root = root.resolve(strict=True)
-    output = output.absolute()
-    if output.resolve().is_relative_to(root) or output.exists():
-        raise ValueError('Expected a fresh, isolated candidate path outside PA_SOURCE')
     expected = os.environ.get('PA_SOURCE')
     if expected and root != Path(expected).resolve(strict=True):
         raise ValueError('ROOT must match PA_SOURCE')
-    rows, gaps, events, links = _full_gate(root)
+    rows, gaps, events, links, denominator, ledger = _full_gate(root)
     routes = routing_table()
     profile = replace(Profile.native_rules(), baseline='phase-a-game-4981', load_order='emuera-enumerated-v1')
     build, report = inspect_tree(root, profile=profile, method_source=method_source)
     first = next(iter(report['diagnostics']), None)
+    evidence.update(firstDiagnostic=first, syntax=report['syntax_validation'], validation=report['status'],
+                    diagnostics=report['diagnostics'], w1Ledger=ledger, d6Events=len(events),
+                    pendingEvents=[dict(row=r['跳过CSV行'], tier=r['分层'], path=r['路径相对4.981'],
+                                        line=int(r['首行']), reason='not verified in final package') for r in events])
     if first:
         print(f'W1 first diagnostic: {first}', file=sys.stderr)
     inventory = prepare_inventory(root, build, profile, rows, gaps, events, report, links)
@@ -489,40 +486,126 @@ def _full_build(root, output, method_source, *, grants=(), compat=()):
                             iraiSenderKeys=sum(k[3] == 'irai' for k in inventory.w4_sender_keys),
                             declaredSenderEdges=len(inventory.w4_sender_sites), pendingTier1Senders=len(inventory.w4_pending_tier))
     stats['authorizedCompatSites'] = [s.route for s in compat]
-    stats.update(firstDiagnostic=first, syntax=report['syntax_validation'],
-                 excludedIntervals=len(gaps), d6Events=len(events), sourceFiles=len(inventory.manifest),
-                 w1Intervals=sum(not fid.startswith('D6:') for items in gaps.values() for _, fid, _ in items),
-                 isolated=True, publishable=False)
-    # Conservation is independent of syntax. A failed binder may never license a write.
-    if report['status'] != 'passed':
-        guard = validation.publication(validation._workspace(root),
-                                       {s.path: s.digest for s in inventory.manifest}, compiled=True)
-        if guard['status'] != 'passed':
-            stats['conservationError'] = guard['diagnostics'][0]
-    output.parent.mkdir(parents=True, exist_ok=True)
-    report_file = output.with_name(output.name + '.report.json')
-    if report_file.exists():
-        raise ValueError('Expected a new assessment path')
-    print(json.dumps(stats, ensure_ascii=True))
-    evidence = dict(stats, exclusions=inventory.blocked, diagnostics=report['diagnostics'],
-                    nonExecutable=[(path, first, last, fid, status) for (path, first), items in gaps.items()
-                                   for last, fid, status in items],
-                    pendingEvents=[(row['跳过CSV行'], row['角色'], row['作者'], row['入口']) for row in events])
-    _publish(report_file, json.dumps(evidence, ensure_ascii=False, separators=(',', ':')).encode())
-    if stats.get('conservationError'):
-        raise ValueError(f"W1 conservation: {stats['conservationError']}")
+    evidence.update(stats)
+    frozen = inventory.frozen_sources
+    pending = {loc: items for loc, items in gaps.items() if loc not in frozen}
+    exclusions = [(path, line, reason) for path, line, reason in inventory.blocked
+                  if (path, line) not in frozen or reason != 'unresolved source/event']
+    expected_sources = {s.path: s.digest for s in inventory.manifest}
+    evidence.update(exclusions=exclusions, excludedIntervals=len(pending),
+                    w1Intervals=sum(not fid.startswith('D6:') for items in pending.values() for _, fid, _ in items),
+                    nonExecutable=[(path, first, last, fid, status) for (path, first), items in pending.items()
+                                   for last, fid, status in items])
+    evidence.update(pub.snapshot(root, denominator, inventory.manifest))
+    guard = validation.publication(validation._workspace(root), expected_sources, compiled=True)
+    evidence['conservation'] = guard['status']
+    if guard['status'] != 'passed':
+        evidence['conservationDiagnostics'] = guard['diagnostics']
+        raise ValueError('W1: failed conservation check')
     if not stats['titleBound']:
-        raise ValueError(f"SPEC_CONFLICT: no executable SYSTEM_TITLE: {stats['titleFailure']}; layout measured only")
+        raise ValueError(f"SPEC_CONFLICT: no executable SYSTEM_TITLE: {stats['titleFailure']}")
     if data is None or stats['fileBytes'] > LIMIT:
         raise ValueError(f"PACK_BOUNDS: candidate bytes={stats['fileBytes']}")
-    actual = {}
-    verify_package(data, tables=runtime_tables(inventory), grants=bindings, compat=compat, source_digests=actual)
-    expected_sources = {s.path: s.digest for s in inventory.manifest}
-    if any(expected_sources.get(path) != digest for path, digest in actual.items()):
-        raise ValueError('PACK_DIGEST: source manifest drift')
-    publish(root, output, data)
-    if output.read_bytes() != data:
-        raise ValueError('WRITE_CONFLICT: isolated package readback mismatch')
+    tables = tuple(runtime_tables(inventory))
+
+    def finalize(main):
+        from .character_art import frame_payload
+        from .scan_routes import scan_author_slots
+
+        actual, layout = {}, {}
+        identity = verify_package(main.read_bytes(), tables=tables, grants=bindings, compat=compat,
+                                  source_digests=actual, layout=layout)
+        if not actual or any(expected_sources.get(path) != digest for path, digest in actual.items()):
+            raise ValueError('PACK_DIGEST: source manifest drift')
+        if any(evidence.get(k) != value for k, value in layout.items()):
+            raise ValueError('W3: layout differs from reopened package')
+        evidence.update(identity)
+        # Independent native authority, selector denominator and provenance
+        # check. No reliance on a receipt or on a prior W5 run.
+        w1 = output_root() / 'W1'
+        scan = scan_author_slots(main, w1 / 'sources.csv', input_root(), source=root,
+                                 native=(events, expected_sources, tables))
+        if 'tracedIntervals' not in scan:
+            # An incomplete selector scan may skip its native readback. Even
+            # isolated output must pass the actual host's authority checks.
+            verify_package(main.read_bytes(), tables=tables, native=True)
+        evidence.update({k: scan[k] for k in ('eventEvidence', 'pendingEvents', 'tracedIntervals',
+                                              'missingIntervals') if k in scan})
+        evidence['w4Relink']['pendingTier1Senders'] = (sum(e['tier'] == 'Tier 1' for e in scan['pendingEvents'])
+                                                       if 'pendingEvents' in scan else None)
+        evidence['w4Scan'] = dict(status=scan['status'], summary=scan['summary'], invalid=scan['invalid'],
+                                  firstGap=next(iter(scan.get('gaps', [])), None))
+        (main.parent / 'native.identity').write_bytes(launch._wire(identity).encode('ascii'))
+        frames = frame_payload(root)
+        text = main.parent / 'text'
+        text.mkdir()
+        if frames:
+            (text / 'bad-apple.zip').write_bytes(frames)
+        for resource in scripts:
+            pub.stage_resource(resource, text)
+        sidecars = pub.sidecar_manifest(main, identity) if frames else None
+        evidence['sidecars'] = sidecars
+        problem = None
+        try:
+            evidence['w4'] = pub.route_proof(scan)
+            pub.check_compilation(evidence)
+        except ValueError as exc:
+            problem = exc
+        evidence.update(pub.budget(evidence, sidecars, str(problem) if problem else None))
+        if formal:
+            if problem:
+                raise problem
+            if sidecars is None:
+                raise pub.Unverified('missing PA_SOURCE/bad script frames')
+            if evidence['sizeAccepted'] is not True:
+                raise ValueError('PACK_BOUNDS: script payload exceeds 171000000 bytes')
+            pub.check_inputs(evidence, root, input_root(), w1 / 'sources.csv')
+        if pub.digest(main) != identity['packageSha256']:
+            raise ValueError('WRITE_CONFLICT: package changed')
+        receipt = main.with_name(main.name + '.report.json')
+        result = dict(evidence, stage='FORMAL' if formal else 'ISOLATED', isolated=not formal, publishable=formal)
+        _publish(receipt, json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode())
+        reopened = pub.read_report(receipt)
+        if pub.fingerprint(reopened) != pub.fingerprint(result):
+            raise ValueError('WRITE_CONFLICT: staged report changed')
+        if formal:
+            pub.check_receipt(reopened, identity, layout, pub.sidecar_manifest(main, identity))
+        return receipt
+
+    publish(root, output, data, finalize=finalize, formal=formal)
+    return 0
+
+
+def _full_build(root, output, method_source, *, grants=(), compat=(), formal=False, scripts=()):
+    from . import launch, publication as pub
+    from .trace_sources import input_root, output_root
+
+    root, output = launch._local(root), launch._local(output)
+    if any(output.is_relative_to(p.resolve()) for p in (root, input_root(), output_root() / 'W1')):
+        raise ValueError('Expected separate candidate output outside read-only inputs')
+    parent = output.parent.parent if formal else output.parent
+    if formal and (output.name != 'native.etw' or os.path.lexists(output.parent)):
+        raise ValueError('--formal requires a fresh version directory containing native.etw')
+    if any(os.path.lexists(str(output) + suffix) for suffix in ('', '.f002', '.report.json')):
+        raise FileExistsError(output)
+    parent.mkdir(parents=True, exist_ok=True)
+    evidence = dict(schema=pub.SCHEMA, stage='DIAGNOSTIC', isolated=True, publishable=False)
+    try:
+        _compile_full(root, output, method_source, evidence, grants, compat, formal, scripts)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, csv.Error, RecursionError) as exc:
+        status = 'UNVERIFIED' if isinstance(exc, (FileNotFoundError, pub.Unverified)) else 'FAIL'
+        evidence.update(status=status, reason=str(exc))
+        if 'fileBytes' in evidence and evidence.get('unknownIncrement'):
+            evidence.update(pub.budget(evidence, evidence.get('sidecars'), str(exc)))
+        with NamedTemporaryFile(dir=parent, prefix=output.name + '.', suffix='.diagnostic.json',
+                                mode='w', encoding='utf-8', delete=False) as diagnostic:
+            json.dump(evidence, diagnostic, ensure_ascii=False)
+        print(f'N01 {status}: {exc} ({diagnostic.name})', file=sys.stderr)
+        return 2 if not formal or status == 'UNVERIFIED' else 1
+    receipt = pub.read_report(output.with_name(output.name + '.report.json'))
+    print(json.dumps({k: receipt[k] for k in ('stage', 'publishable', 'packageSha256', 'compiledUnits',
+                                               'fileBytes', 'pendingRouteRawBudget', 'totalUpperBound',
+                                               'requiredSidecarBytes', 'scriptUpperBound', 'headroomBytes')}))
     return 0
 
 
@@ -533,9 +616,13 @@ def main() -> int:
     parser.add_argument('--drafts', action='store_true')
     parser.add_argument('--native-rules', action='store_true')
     parser.add_argument('--full', action='store_true', help='Compile an isolated full-source candidate and measure unresolved work')
+    parser.add_argument('--formal', action='store_true', help='Require a closed W4 candidate at NEW_DIR/native.etw')
+    parser.add_argument('--script-resource', type=Path, action='append', default=[], help='Additional required script archive')
     parser.add_argument('--method-source', action='append', help='One exact relative ERB path per independent method pair (native import only)')
     args = parser.parse_args()
     try:
+        if args.formal and not args.full or args.script_resource and not args.formal:
+            raise ValueError('--formal requires --full and script resources require --formal')
         if args.full:
             if args.drafts or not args.native_rules:
                 raise ValueError('--full requires --native-rules and the original tree')
@@ -543,7 +630,7 @@ def main() -> int:
         if args.output.suffix.lower() in ('.story', '.erb', '.erh', '.csv', '.sav'):
             raise ValueError('output must not be a source or save file')
         if args.full:
-            return _full_build(args.root, args.output, method_source)
+            return _full_build(args.root, args.output, method_source, formal=args.formal, scripts=args.script_resource)
         profile = Profile.native_rules() if args.native_rules else Profile()
         build, report = inspect_tree(args.root, drafts=args.drafts, profile=profile, method_source=method_source)
         _require_valid(report)

@@ -186,6 +186,16 @@ class Book:
             self.category = '实装候选'
 
 
+def unsigned_default(book):
+    """The attested 159 slot uses author ID zero and has no display name in the wire."""
+    if (book.actor, book.author, book.selectors) != (159, '', ['M_KOJO_K159']) or not book.active:
+        return False
+    entries = [f for f in book.functions if f['kind'] == 'resolver']
+    return (len(entries) == 1 and not entries[0]['conflict'] and
+            entries[0]['logic_hash'] == digest([logic(s) for s in (
+                '(ARG)', '#LOCALSIZE 1', '#LOCALSSIZE 1', 'RETURN 1')]))
+
+
 def read_tree(root):
     base = root / BASE
     personal = base / PERSONAL

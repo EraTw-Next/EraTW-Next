@@ -84,10 +84,12 @@
 4. `constant_requests > 0`、`route_hits > 0`、`constant_hits == constant_requests`。实际观察到缓存复用、动态模式改变、未命中与跨作者重入，稳态只统计命中段。
 5. `constant_regex_constructions`、`route_temp_dictionary_allocations`、`route_temp_array_allocations`、`route_concat_key_allocations` 全为 0，后三者还须各 0 B。`probePoints` 非空且 `unexpectedStacks == []`。
 
+完整输入、独立摘要、RC 组装及签收顺序见[候选执行手册](W3-W5-candidate-runbook.md)。
+
 ```powershell
 $env:PA_SOURCE = (Resolve-Path -LiteralPath 'eraTW4.981-261127-SHISHASOSEI-ref').Path
 python -B -X utf8 -m tools.n01.pack "$env:PA_SOURCE" "$env:PA_OUT/W3/native.etw" --native-rules --full
 python -B -X utf8 tools/offline_build.py --upstream .local/release-040/host --source .local/b05-ytevjr2f/packages --dotnet .local/win-wave1/sdk9/dotnet.exe
 python -B -X utf8 -m pytest -q tests/test_n01_pack.py::test_binary_load tests/test_n01_launch.py::test_same_candidate
-python -B -X utf8 tools/benchmark_kojo.py --package "$env:PA_OUT/W3/native.etw" --stage baseline
+python -B -X utf8 tools/benchmark_kojo.py --package "$env:PA_OUT/W4/native.etw" --expected-sha256 "$env:PA_PACKAGE_SHA256" --stage baseline
 ```

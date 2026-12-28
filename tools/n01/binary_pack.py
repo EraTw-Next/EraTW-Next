@@ -2947,6 +2947,46 @@ def _pages(rows):
         yield page
 
 
+PARTS = ('coreBytes', 'compatBytes', 'textBytes', 'indexBytes', 'metadataBytes')
+
+
+def layout_bytes(index_size, sizes, blocks):
+    # Exclusive buckets: descriptors, dependencies, BOOT, roots and catalogs
+    # are counted in the prefix, once. The leaves are stored block bytes.
+    return dict(coreBytes=sizes[1], compatBytes=sizes[2], textBytes=sizes[3],
+                indexBytes=index_size + sizes[4], metadataBytes=sum(sizes[5:]),
+                prefixBytes=index_size, routeBytes=sizes[4], symbolBytes=sizes[5],
+                bindingBytes=sizes[6], sourceBytes=sizes[7], blocks=blocks,
+                fileBytes=index_size + sum(sizes))
+
+
+def _symbol_rows(symbols):
+    for n, (role, text) in enumerate(symbols, 1):
+        raw = text.encode('utf-8')
+        yield pack('<IBI', n, role, len(raw)) + raw
+
+
+def _route_budget(metrics, expected, routes, symbols):
+    """Price only unencoded keys, after sender adapters, dispatch and sharing."""
+    pending = set(expected) - routes.keys()
+    missing = {(role, text) for d, _, a, c, e, v in pending
+               for role, text in enumerate((d, a, c, e, v), 1) if text} - symbols
+
+    def symbol_cost(keys):
+        return sum(len(_records(page)) + BLOCK.size + CATALOG.size
+                   for page in _pages(_symbol_rows(sorted(keys))))
+
+    def pages(count):
+        return (count * ROUTE.size + MAX_BLOCK-1) // MAX_BLOCK
+
+    raw = len(pending) * ROUTE.size
+    descriptors = (pages(len(routes)+len(pending)) - pages(len(routes))) * (BLOCK.size + ROUTE.size)
+    extra = max(0, symbol_cost(symbols | missing) - symbol_cost(symbols)) if missing else 0
+    metrics.update(routeEntries=len(routes), pendingRouteKeys=len(pending), pendingRouteRecordsBytes=raw,
+                   pendingRouteIndexBytes=descriptors, pendingSymbolBytes=extra,
+                   pendingRouteRawBudget=raw + descriptors + extra)
+
+
 def _assemble(blocks, boot, roots, catalog, caps, abi, *, metrics=None):
     """Seal independently stored pages, then descriptors, sections and directory."""
     deps, stored, descriptors = bytearray(), [], bytearray()
@@ -2968,9 +3008,13 @@ def _assemble(blocks, boot, roots, catalog, caps, abi, *, metrics=None):
         stored.append(page)
         offset += len(page)
     if metrics is not None:
-        metrics.update(fileBytes=offset, coreBytes=sizes[1], compatBytes=sizes[2], textBytes=sizes[3],
-                       indexBytes=index_size + sizes[4], metadataBytes=sum(sizes[5:]), blocks=len(blocks),
-                       bootable=bool(boot and metrics.get('titleBound', True)), measuredWithinLimit=offset <= LIMIT)
+        metrics.update(layout_bytes(index_size, sizes, len(blocks)))
+        metrics.update(bootable=bool(boot and metrics.get('titleBound', True)), measuredWithinLimit=offset <= LIMIT)
+        # Sorted symbol IDs can change existing references. Raw fallback caps
+        # recompression of existing pages, not unknown new bodies or operands.
+        metrics['sharedPageReserve'] = sum(len(raw) - len(page)
+            for (kind, raw, _), page in zip(blocks, stored)
+            if metrics.get('pendingSymbolBytes') or kind == 4 and metrics.get('pendingRouteKeys'))
         if not boot or not metrics.get('titleBound', True) or offset > LIMIT:
             return None  # Never emit a malformed or over-limit runtime file.
     if offset > LIMIT:
@@ -3570,10 +3614,9 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
         symbols.update((7, path) for path in inventory.retained)
         symbols.update((7, path) for path, _ in inventory.source_ranges)
     ids = {key: i for i, key in enumerate(sorted(symbols), 1)}
-    def symbol_rows():
-        for (role, text), n in ids.items():
-            raw = text.encode('utf-8')
-            yield pack('<IBI', n, role, len(raw)) + raw
+    if metrics is not None and inventory is not None:
+        metrics['entryCount'] = len(programs)
+        _route_budget(metrics, inventory.events.values(), routes, symbols)
 
     blocks, catalog, roots = [], bytearray(), bytearray()
     def add(kind, rows):
@@ -3587,7 +3630,7 @@ def encode_programs(programs, provenance, *, grants=(), tables=(), routes=None,
             blocks.append((kind, _records(page), ()))
         return refs
 
-    add(5, symbol_rows())
+    add(5, _symbol_rows(ids))
     add(6, (GRANT.pack(b.id, ids[6, b.name], ids[8, _signature(b.parameters, b.result)],
                        b.mode, b.scope, b.permission, b.owner, b.limit) for b in grants))
     locations = {}
@@ -4829,7 +4872,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                 routes.append(scene)
         key = inventory.events.get(loc)
         if key:
-            if keys[key] == 1 and not program.parameters and key[2] and books[block] == key[1:3]:
+            author = key[2] or (loc, key) in getattr(inventory, 'unsigned_events', ())
+            if keys[key] == 1 and not program.parameters and author and books[block] == key[1:3]:
                 routes.append((key, block))
             else:
                 inventory.blocked.append((*loc, 'ambiguous author/event or parameterized route'))
@@ -4842,17 +4886,11 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     if not inventory.linked:
         title_failure = 'global binding failed; local graphs for measurement only: ' + title_failure
     bound = bool(inventory.linked and title and not title.parameters)
-    pending = set(keys) - {key for key, _ in routes}
-    # Independently paged raw fallback for the known extra route surface.
-    # No fabricated DataRef or executable record for an unresolved target.
-    route_bytes = len(pending) * ROUTE.size
-    pages = (route_bytes + MAX_BLOCK-1)//MAX_BLOCK
-    route_symbols = {(role, text) for d, _, a, c, e, v in pending
-                     for role, text in enumerate((d, a, c, e, v), 1) if text}
-    symbol_pages = list(_pages(pack('<IBI', i, role, len(raw)) + raw
-                               for i, (role, text) in enumerate(sorted(route_symbols), 1)
-                               for raw in (text.encode('utf-8'),)))
-    symbol_bound = sum(len(_records(page)) + BLOCK.size + CATALOG.size for page in symbol_pages)
+    # Frozen units remain byte-accounted and non-executable. Do not let
+    # unrelated parsing, ownership, or call errors inherit that disposition.
+    frozen = {b for b, reason in rejected.items() if reason == 'unresolved source/event'
+              and (physical[b-1][0].path, physical[b-1][1].header.line) in getattr(inventory, 'frozen_sources', ())}
+    rejected = {b: reason for b, reason in rejected.items() if b not in frozen}
     # Unit failures alone form the denominator. A file diagnostic or a route
     # lacking a dispatch key is not another failed compilation unit.
     unit_failures = Counter(rejected.values())
@@ -4870,7 +4908,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
         if books[block] != (int(row['actor']), row['author']):
             continue
         selected.pop(loc)
-        disposition[row['coverage_kind']]['blocked' if block in rejected else 'compiled'] += 1
+        state = 'frozen' if block in frozen else 'blocked' if block in rejected else 'compiled'
+        disposition[row['coverage_kind']][state] += 1
     for row in selected.values():
         disposition[row['coverage_kind']]['unbound'] += 1
     metrics = dict(titleBound=bound, titleFailure=None if bound else title_failure,
@@ -4878,11 +4917,8 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
                    linked=inventory.linked, units=len(physical), compiledUnits=len(surviving),
                    refSpecializedUnits=len(set(origins.values())), refExtraBlocks=len(origins),
                    compiledRefExtraBlocks=len(programs)-len(surviving),
-                   blockedUnits=len(rejected), routedEvents=len(routes), pendingRouteKeys=len(pending),
-                   pendingRouteRecordsBytes=route_bytes, pendingRouteRawBudget=route_bytes +
-                   pages*(BLOCK.size + ROUTE.size) + symbol_bound, compatCandidates=dict(denied),
-                   unknownIncrement='unbound behavior, remaining text and changes to shared pages',
-                   totalUpperBound=None, sizeAccepted=False)
+                   blockedUnits=len(rejected), frozenUnits=len(frozen), routedEvents=len(routes),
+                   compatCandidates=dict(denied))
     metrics['dispatchEntries'] = len(dispatch)
     metrics['stage17Ruling'] = [dict(path=src.path, line=u.header.line, name=u.source_name,
                                     cause=failed.get(b), wide=b in wide_blocks,
@@ -4902,6 +4938,10 @@ def full_layout(inventory, d1, *, compat=(), grants=()):
     data = encode_layout(programs, provenance, routes=routes + dispatch, grants=bindings, compat=compat,
                          tables=runtime_tables(inventory), inventory=inventory, metrics=metrics,
                          function_names=function_names)
+    # A trial layout has no verified graph or sealed sidecars yet. Keep the
+    # known route reserve separate from the unresolved cost of other work.
+    from .publication import budget
+    metrics.update(budget(metrics, None, title_failure if not bound else 'pending binary and W4 verification'))
     return data if bound else None, metrics, bindings
 
 

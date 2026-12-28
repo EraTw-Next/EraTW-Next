@@ -102,6 +102,11 @@ def _project_tier2(events: list[dict[str, str]]) -> bytes:
     return b'\xef\xbb\xbf' + buffer.getvalue().encode('utf-8')
 
 
+def effective_events(tables):
+    return list(csv.DictReader(StringIO(_project_tier2(tables['04-events-123.csv'][1]).decode('utf-8-sig'),
+                                        newline='')))
+
+
 def validate_tables(root: Path) -> dict[str, tuple[list[str], list[dict[str, str]]]]:
     loaded = {}
     for filename, (expected_rows, expected_digest) in TABLES.items():
@@ -544,14 +549,12 @@ def _source_headers(files, functions, extras):
     return len(actual) + len(extras)
 
 
-def scan(args):
-    inputs, root, baseline, out = (p.resolve() for p in (args.inputs, args.source, args.baseline, args.out))
-    if out.exists() or any(out.is_relative_to(p) for p in (inputs, root, baseline.parent)):
-        raise ValueError(f'{out}: expected a fresh output outside read-only inputs')
+def original_inputs(inputs, root):
+    """Recheck the original declarations, including excluded headers, at both W1 and W3."""
     tables = validate_tables(inputs)
-    d0, d2, functions, d4, extras, events = (tables[name][1] for name in (
+    d0, d2, functions, extras, events = (tables[name][1] for name in (
         'rev23.files.csv', '04-files-180.csv', '04-functions-2595.csv',
-        '04-unit-candidates.csv', '04-extra-109.csv', '04-events-123.csv'))
+        '04-extra-109.csv', '04-events-123.csv'))
     zero = {normalize_path(r['path']) for r in d0 if int(r['chars']) > 0 and int(r['nativeChars']) == 0}
     paths = {normalize_path(r['路径相对4.981']) for r in d2}
     if zero != paths or len(zero) != len(d2):
@@ -559,6 +562,17 @@ def scan(args):
     event_links = validate_event_foreign_keys(functions, events)
     files = load_sources(root, d2)
     headers = _source_headers(files, functions, extras)
+    return tables, files, event_links, headers
+
+
+def scan(args):
+    inputs, root, baseline, out = (p.resolve() for p in (args.inputs, args.source, args.baseline, args.out))
+    if out.exists() or any(out.is_relative_to(p) for p in (inputs, root, baseline.parent)):
+        raise ValueError(f'{out}: expected a fresh output outside read-only inputs')
+    tables, files, event_links, headers = original_inputs(inputs, root)
+    d0, functions, d4, extras = (tables[name][1] for name in (
+        'rev23.files.csv', '04-functions-2595.csv', '04-unit-candidates.csv', '04-extra-109.csv'))
+    paths = {normalize_path(s.path) for s in files.values()}
     records, source_names, activity, audit = source_index(root, d0, files, functions, baseline)
     witnesses = source_witnesses(files, functions)
     units, by_path, by_name, callers, targets, witness_hits = package_index(baseline, d4, witnesses.values())

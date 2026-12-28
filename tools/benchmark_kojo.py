@@ -25,10 +25,15 @@ import time
 from fractions import Fraction
 from math import ceil
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.n01 import publication as gate
+from tools.n01.binary_pack import PARTS
+from tools.signoff import package_rc as rc
+
 _BASELINE = ('title', 'interactive', 'authors', 'reload', 'rotation')
 _FINAL = ('title', 'W1', 'W2', 'authors', 'reload', 'rotation', 'day', 'slots')
 _REQUIRED = ('PA_GAME', 'PA_BUNDLE', 'PA_NEXT', 'PA_REF', 'PA_REV23', 'GODOT_BIN', 'PA_OUT')
-_LIMIT = 171_000_000
 _RESIDENT = 314_572_800
 
 
@@ -165,6 +170,8 @@ def _run(command, cwd, data, entry, mode, number, stage, cases, digest):
     request = dict(entry=entry, mode=mode, round=number, stage=stage, cases=cases, packageSha256=digest)
     env = dict(os.environ, ERATW_W3_MEASURE='1', ERATW_W3_DATA=str(data), ERATW_W3_MODE=mode,
                ERATW_W3_REQUEST=json.dumps(request), ERATW_W3_SEED=str(4981 if number % 2 else 261127))
+    if mode != 'reference':
+        env['PA_PACKAGE_SHA256'] = digest
     # No launch unless a controlled local observer has prepared this exact
     # isolated run. Its reply can never specify an executable or arguments.
     _emit('REQUEST', 'awaiting isolated control', command=command, data=str(data), request=request)
@@ -206,34 +213,22 @@ def _run(command, cwd, data, entry, mode, number, stage, cases, digest):
     return row
 
 
-def _measure(root, paths, package, stage, cases, output):
+def _measure(root, paths, package, stage, cases, output, pin):
     game, bundle, project = (paths[k] for k in ('PA_GAME', 'PA_BUNDLE', 'PA_NEXT'))
-    mounted = bundle / 'mount/n01/native.etw'
-    dll = Path('.godot/mono/temp/bin/Debug/gemuera-c#.dll')
-    _need(_digest(project / dll) == _digest(bundle / 'host' / dll), 'different prebuilt hosts')
-    _need(_digest(paths['GODOT_BIN']) == _digest(bundle / 'engine/Godot_v4.7-stable_mono_win64.exe'),
-          'different Godot builds')
-    _need((game / 'CSV').is_dir() and set(game.iterdir()) == {game / 'CSV'}, 'PA_GAME must be CSV only')
-    _need(package.suffix.lower() == '.etw', 'not a binary candidate')
-    with package.open('rb') as stream:
-        _need(stream.read(8) == b'ETWKJ001', 'not ETWKJ001')
-    digest = _digest(package)
-    size = package.stat().st_size
-    if _digest(mounted) != digest or size > _LIMIT:
-        _emit('FAIL', 'candidate mismatch or package over limit', fileBytes=size)
+    try:
+        report, runtime, stamp = rc.verified_runtime(package, pin, bundle, game)
+        rc.verify_host_selection(project, paths['GODOT_BIN'], stamp)
+        if project.resolve().is_relative_to(bundle.resolve()):
+            raise gate.Unverified('PA_NEXT developer checkout must be separate from the immutable RC')
+    except gate.Unverified:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        _emit('FAIL', 'candidate rejected', detail=str(exc))
         return 1
-    report = json.loads(package.with_name(package.name + '.report.json').read_text(encoding='utf-8'))
-    parts = {k: _ticks(report[k]) for k in ('coreBytes', 'compatBytes', 'textBytes', 'indexBytes', 'metadataBytes')}
-    _need(report['fileBytes'] == size == sum(parts.values()) and report['bootable'] is True, 'layout mismatch')
-    _emit('RAW', 'layout', **parts, fileBytes=size, pendingRouteRawBudget=report['pendingRouteRawBudget'],
-          totalUpperBound=report['totalUpperBound'], unknownIncrement=report.get('unknownIncrement'))
+    digest = report['packageSha256']
+    _emit('RAW', 'layout', **{k: report[k] for k in (*PARTS, 'fileBytes', 'pendingRouteRawBudget',
+          'totalUpperBound', 'requiredSidecarBytes', 'scriptUpperBound', 'headroomBytes', 'unknownIncrement')})
     failures, gaps = [], []
-    bound = report['totalUpperBound']
-    if size + _ticks(report['pendingRouteRawBudget']) > _LIMIT or bound is not None and _ticks(bound, size) > _LIMIT:
-        _emit('FAIL', 'total size including missing work exceeds budget')
-        return 1
-    if bound is None:
-        gaps.append('unbounded increment')
     refs = {}
     for name in ('PA_REF', 'PA_REV23'):
         path = paths[name]
@@ -256,9 +251,11 @@ def _measure(root, paths, package, stage, cases, output):
                 if entry == 'developer':
                     command = [sys.executable, str(root / 'tools/run_player.py'), '--upstream', str(project),
                                '--game', str(game), '--n01-pack', str(package), '--n01-save-root', str(data/'saves'),
-                               '--control', str(data/'control')]
+                               '--n01-bundle', str(bundle), '--control', str(data/'control')]
                 else:
-                    command = [sys.executable, str(root / 'tools/run_mounted_trial.py'), '--bundle', str(bundle),
+                    interpreter = (bundle / (rc.PYTHON if stamp['engine'] == rc.ENGINE else rc.LINUX_PYTHON)
+                                   if runtime == bundle else Path(sys.executable))
+                    command = [str(interpreter), '-I', '-B', '-X', 'utf8', str(bundle/'Play.py'),
                                '--data-root', str(data/'player')]
                 row = _run(command, root, data, entry, mode, number, stage, cases, digest)
                 _need(row['coldId'] and row['coldId'] not in cold_ids, 'missing or repeated cold proof')
@@ -293,7 +290,7 @@ def _measure(root, paths, package, stage, cases, output):
             _need(full['crossAuthorReentry'] and full['warmInputs'] == full['steadyInputs'] and full['steadyInputs'],
                   'no cross-author or repeated workload evidence')
             extra = _ticks(full['requiredSidecarBytes'])
-            if max(size + report['pendingRouteRawBudget'], bound or size) + extra > _LIMIT:
+            if extra != report['requiredSidecarBytes']:
                 failures.append(label + ': sidecars')
             trace, stats = _speed(full)
             speeds[entry].append(stats)
@@ -333,6 +330,7 @@ def _measure(root, paths, package, stage, cases, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--package', type=Path, required=True)
+    parser.add_argument('--expected-sha256', default=os.getenv('PA_PACKAGE_SHA256'))
     parser.add_argument('--stage', choices=('baseline', 'final'), required=True)
     parser.add_argument('--case', action='append')
     args = parser.parse_args()
@@ -342,6 +340,8 @@ def main():
             parser.error('only final accepts eight distinct cases')
         cases = args.case
     missing = [k for k in _REQUIRED if not os.environ.get(k)]
+    if not args.expected_sha256:
+        missing.append('independent package SHA-256')
     if not args.package.is_file():
         missing.append(str(args.package))
     if missing:
@@ -354,7 +354,7 @@ def main():
             if name != 'PA_OUT':
                 _need(path.is_file() if name in ('GODOT_BIN', 'PA_REF', 'PA_REV23') else path.is_dir(), 'missing '+name)
         out = paths['PA_OUT'] / ('W3' if args.stage == 'baseline' else 'W5/final')
-        return _measure(Path(__file__).resolve().parents[1], paths, args.package.resolve(strict=True), args.stage, cases, out)
+        return _measure(Path(__file__).resolve().parents[1], paths, args.package.absolute(), args.stage, cases, out, args.expected_sha256)
     except (ValueError, TypeError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
         _emit('MEASURE_INVALID', 'missing or invalid observation; do not replace this round', detail=str(exc))
         return 2

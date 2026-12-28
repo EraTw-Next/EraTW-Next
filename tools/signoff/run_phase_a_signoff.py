@@ -8,7 +8,6 @@ coldPrivate:{developer:{...},mounted:{...}},badPackages:[...]}. No receipt -> UN
 --out writes signoff.json and signoff.md; otherwise JSON goes to stdout and Markdown to stderr.
 """
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -20,7 +19,10 @@ ROOT = Path(__file__).resolve().parents[2]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 from tools.benchmark_kojo import _hot
+from tools.n01 import publication as gate
+from tools.n01.binary_pack import LIMIT
 from tools.n01.scan_routes import DENOMINATOR, _W3_PARAMETER_ROOT_IDS
+from tools.signoff import package_rc
 from tools.phase_a_e2e import ACTIONS, SEEDS
 
 P, F, U = "PASS", "FAIL", "UNVERIFIED"
@@ -37,15 +39,16 @@ def commands(a):
     py = [sys.executable, "-B", "-X", "utf8"]
     pkg = ["--package", str(a.package)]
     def opt(k, v): return [k, str(v)] if v is not None else ([k, f"<{k[2:]}>"] if a.dry_run else [])
+    pin = opt("--expected-sha256", a.expected_sha256)
     return {
         "budget": py + ["-m", "tools.signoff.asset_budget_audit", "--format", "json", "--pack", str(a.package)]
-                  + opt("--source", a.source) + [v for x in a.extra_assets for v in ("--extra-assets", str(x))],
+                  + pin + opt("--source", a.source) + [v for x in a.extra_assets for v in ("--extra-assets", str(x))],
         **({"loader": (py if a.loader_probe.suffix.lower() == ".py" else []) + [str(a.loader_probe), *pkg]
                        + opt("--expected-sha256", a.expected_sha256)} if a.loader_probe else {}),
-        "baseline": py + ["tools/benchmark_kojo.py", *pkg, "--stage", "baseline"],
+        "baseline": py + ["tools/benchmark_kojo.py", *pkg, *pin, "--stage", "baseline"],
         "routes": py + ["-m", "tools.n01.scan_routes", *pkg] + opt("--sources", a.sources)
                   + opt("--source", a.source) + opt("--inputs", a.inputs),
-        "final": py + ["tools/benchmark_kojo.py", *pkg, "--stage", "final"],
+        "final": py + ["tools/benchmark_kojo.py", *pkg, *pin, "--stage", "final"],
         "live": py + ["-m", "tools.signoff.live_bridge", *pkg] + opt("--expected-sha256", a.expected_sha256)
                 + opt("--story", a.story) + opt("--offset", a.offset),
     }
@@ -130,19 +133,20 @@ def contract(key, rc, d, pin):
     if rc != 0 or d.get("status") != P: return verdict(U, d.get("missing") or d.get("reasons") or d.get("invalid") or "incomplete child receipt")
     if key == "budget":
         n, h = d["total_upper_bound_bytes"], d["headroom_bytes"]
-        if type(n) is not int or n < 0 or type(h) is not int or h != 171000000-n: return verdict(U, "inconsistent total/headroom")
+        if type(n) is not int or n < 0 or type(h) is not int or h != LIMIT-n: return verdict(U, "inconsistent total/headroom")
         return verdict(P if h >= 0 else F, {"totalBytes":n, "headroomBytes":h})
     if key == "routes":
-        summary, roots, slots = d["summary"], d["w3_parameter_roots"], d["slots"]
-        if summary["package_identity"]["packageSha256"] != pin: return verdict(F, "scan candidate mismatch")
-        unsigned = [s for s in slots if s["actorNO"] == 159 and s["slot"] == "M_KOJO_K159"]
-        good = (d["exit_code"] == 0 and d["denominator"]["actual"] == DENOMINATOR and d["denominator"]["match"]
-                and summary["slots"] == summary["present"] == len(slots) == 204 and summary["invalid"] == summary["missing"] == 0
-                and summary["author_body_missing"] == 0 and len(unsigned) == 1 and unsigned[0]["author"] == ""
-                and unsigned[0]["author_kind"] == "BUILTIN_UNSIGNED" and unsigned[0]["display_label"] == "初始剧本")
-        registered = {r["function_id"] for r in roots if r["registration"] == "REGISTERED" and r["package_target"] is not None}
-        return verdict(P if good and len(roots) == 35 and registered == _W3_PARAMETER_ROOT_IDS else F,
-                       {"actual":d["denominator"]["actual"], "159/0":good, "registered":len(registered), "bodyGaps":summary["author_body_missing"]})
+        try:
+            proof = gate.route_proof(d)
+        except gate.Unverified as exc:
+            return verdict(U, str(exc))
+        except ValueError as exc:
+            return verdict(F, str(exc))
+        return verdict(P if proof["packageSha256"] == pin else F, proof)
+    if not d.get("packageSha256"):
+        return verdict(U, "missing live candidate identity")
+    if d["packageSha256"] != pin:
+        return verdict(F, "live candidate mismatch")
     scenes = {*ACTIONS, "gui-120/default", "gui-120/overseas", "gui-97/1", "gui-72/0"}
     expected = {f"{s}/{seed}" for s in scenes for seed in SEEDS} | {"U70728-byte"}
     return verdict(P if expected <= set(d["completed"]) and d["seeds"] == list(SEEDS) and not d.get("missing") else U,
@@ -152,6 +156,7 @@ def sign(a, run=execute):
     plan, pin = commands(a), (a.expected_sha256 or "").lower()
     env = dict(os.environ)
     if a.out: env["PA_OUT"] = str(a.out.resolve())
+    if pin: env["PA_PACKAGE_SHA256"] = pin
     if a.source: env["PA_SOURCE"] = str(a.source.resolve())
     ok = ([k for k in plan if k != "loader"] == ["budget","baseline","routes","final","live"] and
           all(c[c.index("--pack" if k == "budget" else "--package")+1] == str(a.package) for k,c in plan.items())
@@ -163,18 +168,15 @@ def sign(a, run=execute):
         ref, bundle = env.get("PA_REF"), env.get("PA_BUNDLE")
         if a.dry_run: reason = "dry-run: no verifier or engine launched"
         elif not ok: reason = "invalid command plan"
-        elif not a.package.is_file() or a.package.name.lower() != "native.etw": reason = "missing official native.etw"
-        elif not ref or not Path(ref).is_file() or not bundle or not (Path(bundle)/"mount/n01/native.etw").is_file(): reason = "missing PA_REF / mounted PA_BUNDLE"
-        elif len(pin) != 64 or not set(pin) <= set("0123456789abcdef"): reason = "missing independent package SHA-256"
+        elif not bundle: reason = "missing PA_BUNDLE"
         else:
-            for path in (a.package, Path(bundle)/"mount/n01/native.etw"):
-                with path.open("rb") as f:
-                    if f.read(8) != b"ETWKJ001": reason = "not an ETWKJ001 release"; break
-                    f.seek(0)
-                    if hashlib.file_digest(f,"sha256").hexdigest() != pin: identity, reason = F, "pinned/mounted package mismatch"; break
-            if not reason and json.loads(Path(str(a.package)+".report.json").read_text(encoding="utf-8-sig")).get("bootable") is not True:
-                reason = "trial layout is not a bootable delivery"
-    except (OSError, ValueError) as exc: reason = str(exc)
+            game = Path(env["PA_GAME"]) if env.get("PA_GAME") else None
+            candidate, _, _ = package_rc.verified_runtime(a.package, pin, Path(bundle), game, source=a.source)
+            gate.check_inputs(candidate, a.source, a.inputs, a.sources)
+            if not ref or not Path(ref).is_file() or game is None:
+                reason = "missing PA_REF / PA_GAME"
+    except (OSError, gate.Unverified) as exc: reason = str(exc)
+    except (ValueError, KeyError, TypeError) as exc: identity, reason = F, str(exc)
     rows = [verdict(U, reason or "upstream gate not passed") for _ in range(5)] + [plan_row]
     if reason: rows[0] = verdict(identity, reason)
     else:
@@ -185,18 +187,22 @@ def sign(a, run=execute):
             try: return contract(k, *invoke(k), pin)
             except (KeyError, TypeError, ValueError, AttributeError) as exc: return verdict(U, f"{k}: missing evidence {exc}")
         rows[0] = check("budget")
+        if rows[0]["status"] == P and rows[0]["evidence"]["totalBytes"] != candidate["scriptUpperBound"]:
+            rows[0] = verdict(F, "script budget changed after publication")
         if rows[0]["status"] == P:
             probe = None
             if a.loader_probe:
                 probe = invoke("loader") if a.loader_probe.is_file() and a.loader_probe.suffix.lower() in (".py",".exe") else (2, {"missing":"authorized loader probe"})
             base = invoke("baseline") if probe is None or probe[0] == 0 else (2, [])
             rows[3] = check("routes")
+            if rows[3]["status"] == P and rows[3]["evidence"] != candidate["w4"]:
+                rows[3] = verdict(F, "W4 selector, body or route evidence changed after publication")
             final = invoke("final") if rows[3]["status"] == P and base[0] == 0 else (2, [])
             try: rows[1], rows[2] = measure({"baseline":base,"final":final}, pin, probe)
             except (KeyError, TypeError, ValueError, AttributeError) as exc: rows[1] = rows[2] = verdict(U, f"incomplete benchmark observation: {exc}")
             for _, data in (base, final):
                 if isinstance(data,list) and any(any(f.endswith(": sidecars") for f in d.get("failures", [])) for d in data):
-                    rows[0] = verdict(F, "measured required sidecars put the mounted delivery over 171,000,000 B")
+                    rows[0] = verdict(F, "measured sidecars differ from the verified W3/RC manifest")
             if all(r["status"] == P for r in rows[:4]): rows[4] = check("live")
     return {"status":aggregate(rows), "dry_run":a.dry_run, "package":str(a.package), "expected_sha256":pin,
             "gates":dict(zip(LABELS,rows)), "commands":plan}

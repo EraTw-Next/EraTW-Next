@@ -1,12 +1,12 @@
 """Assemble a new private RC from a prebuilt Godot shell and a formal native.etw.
 
-python -B -m tools.signoff.package_rc --build BUILD --pack W3/native.etw
+python -B -m tools.signoff.package_rc --build BUILD --pack W4/native.etw
     [--source PA_SOURCE] [--game PA_GAME] [--resources-pak resources.pak]
     [--script-resource art.zip ...] [--media MEDIA] [--out PA_OUT/release-candidate]
 
 The default includes engine/, host/, runtime/python, runtime/dotnet and media.
 Supply the independent SHA-256 with --expected-sha256 or PA_PACKAGE_SHA256.
-The published native.etw.f002 and PA_SOURCE/bad text frames are detected automatically.
+The sealed W4 directory supplies native.etw.f002, the runtime identity and script archives.
 The compressed ASCII grids count as scripts. The soundtrack and video count as media.
 --external-runtime pins an existing PA_RUNTIME instead. This file doubles as
 Play.py. Its --check validates the actual mount without calling Godot. The
@@ -17,18 +17,16 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
-import io
 import json
 import lzma
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
-import re
+from pathlib import Path, PureWindowsPath
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
-from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import BadZipFile, ZipFile
 import zlib
 
 HERE = Path(__file__).resolve()
@@ -41,6 +39,7 @@ if __name__ == "__main__":
 LIMIT = 171_000_000
 MANIFEST = "RELEASE_MANIFEST.json"
 NATIVE = "mount/n01/native.etw"
+REPORT = "provenance/native.etw.report.json"
 F002 = NATIVE + ".f002"
 FRAMES = "mount/n01/text/bad-apple.zip"
 ARCHIVE = "mount/resources.pak"
@@ -50,6 +49,7 @@ LINUX_ENGINES = ("engine/Godot_v4.7-stable_mono_linux.x86_64", "engine/Godot_v4.
 HOST = "host/.godot/mono/temp/bin/Debug/gemuera-c#.dll"
 ENGINE = "engine/Godot_v4.7-stable_mono_win64.exe"
 TARGETS = {ENGINE: "win-x64", LINUX_ENGINES[0]: "linux-x64", LINUX_ENGINES[1]: "linux-arm64"}
+REGISTRIES = ("N01Compat/CompatDispatch.cs", "KojoHost/W3Boot22IoGfx.cs")
 YUAN = "host/Next/media/yuan/yuan-zh.int8.onnx"
 REQUIRED = ("host/project.godot", "host/main.tscn", "host/Next/NextWorkbench.tscn", HOST,
             HOST[:-4] + ".deps.json", HOST[:-4] + ".runtimeconfig.json")
@@ -66,7 +66,7 @@ MEDIA = (".ogg", ".mp3", ".flac", ".wav", ".opus", ".mp4", ".webm", ".ogv", ".gi
 VIDEO = (".mp4", ".webm", ".gif", ".webp", ".apng")
 CHECKED = "Preflight only. Godot was not launched."
 ARCHIVE_ERRORS = (OSError, ValueError, BadZipFile, RuntimeError, EOFError, zlib.error, lzma.LZMAError)
-ERRORS = (*ARCHIVE_ERRORS, ImportError, subprocess.SubprocessError)
+ERRORS = (*ARCHIVE_ERRORS, ImportError, subprocess.SubprocessError, KeyError, TypeError)
 
 
 class Unverified(ValueError):
@@ -79,7 +79,7 @@ def require(condition, message):
 
 
 def check_budget(size):
-    require(0 <= size <= LIMIT, f"script_payload {size:,} B exceeds {LIMIT:,} B")
+    require(type(size) is int and 0 <= size <= LIMIT, f"invalid script_payload {size} B (limit {LIMIT:,} B)")
     return LIMIT - size
 
 
@@ -121,7 +121,7 @@ def encode(doc):
 
 def layer(name):
     name = name.casefold()
-    if name in (NATIVE, F002) or name.startswith("mount/n01/text/"):
+    if name.startswith("mount/n01/"):
         return "script_payload"
     if (name == ARCHIVE or name.startswith(("mount/media/", "mount/sound/", "mount/font/", "host/next/media/"))
             or name.startswith("host/") and name.endswith(MEDIA)):
@@ -143,7 +143,12 @@ def inventory(root):
                 name = relative.as_posix()
                 if name in (ARCHIVE, F002) or name.startswith("mount/n01/text/"):
                     require(not info.st_mode & 0o222, f"writable archive: {name}")
-                files[name] = {"bytes": info.st_size, "sha256": sha256(path), "layer": layer(name)}
+                category = layer(name)
+                if category == "media_assets" and name != ARCHIVE:
+                    with path.open("rb") as stream:
+                        require(stream.read(8) not in (b"ETWKJ001", b"F002AA01"),
+                                f"script masquerading as media: {name}")
+                files[name] = {"bytes": info.st_size, "sha256": sha256(path), "layer": category}
 
     visit(root)
     return files
@@ -177,14 +182,14 @@ def engine_path(root):
     return next((root / item for item in choices if (root / item).is_file()), root / choices[0])
 
 
-def check_host(root, engine):
+def check_host(project, engine):
     from tools.compose_gemuera import yuan_assets
     from tools.modern_entry import verify_modern_entries
     from tools.n01 import launch
 
-    verify_modern_entries(launch._local(root / "host"))
-    assets = yuan_assets(launch._local((root / YUAN).parent))
-    output = (root / HOST).parent
+    verify_modern_entries(launch._local(project))
+    assets = yuan_assets(launch._local((project / Path(YUAN).relative_to("host")).parent))
+    output = (project / Path(HOST).relative_to("host")).parent
     deps = read_object(output / "gemuera-c#.deps.json")
     require({"Microsoft.ML.OnnxRuntime/1.23.2", "Microsoft.ML.Tokenizers/1.0.2"} <=
             deps.get("libraries", {}).keys(), "host lacks the pinned ONNX Runtime or tokenizer")
@@ -194,9 +199,15 @@ def check_host(root, engine):
                "SQLitePCLRaw.batteries_v2.dll", "SQLitePCLRaw.provider.e_sqlite3.dll", "SkiaSharp.dll")
     rid = TARGETS[engine]
     native = ("onnxruntime", "onnxruntime_providers_shared", "e_sqlite3", "SkiaSharp")
-    for name in managed:
+    libraries = {}
+    for name in REGISTRIES:
+        libraries[name] = sha256(launch._local(project / "Next" / name))
+        require(libraries[name] == sha256(ROOT / "integrations/gemuera" / name),
+                f"host and native verifier registry differ: {name}")
+    for name in (*managed, "gemuera-c#.deps.json", "gemuera-c#.runtimeconfig.json"):
         path = launch._local(output / name)
         require(path.is_file() and path.stat().st_size, f"missing managed assembly: {name}")
+        libraries[name] = sha256(path)
     for stem in native:
         name = stem + ".dll" if engine == ENGINE else "lib" + stem + ".so"
         path = launch._local(output / "runtimes" / rid / "native" / name)
@@ -210,7 +221,9 @@ def check_host(root, engine):
                 machine = 183 if rid == "linux-arm64" else 62
                 valid = head[:6] == b"\x7fELF\x02\x01" and int.from_bytes(head[18:20], "little") == machine
         require(valid, f"wrong architecture for {rid}: {name}")
-    return assets[Path(YUAN).name]
+        libraries[f"{rid}/{name}"] = sha256(path)
+    return dict(host_sha256=sha256(output / Path(HOST).name), yuan_sha256=assets[Path(YUAN).name],
+                libraries_sha256=hashlib.sha256(encode(libraries)).hexdigest())
 
 
 def binaries(root):
@@ -223,14 +236,13 @@ def binaries(root):
         require(path.is_file() and path.stat().st_size, f"missing runtime file: {name}")
     if linux:
         require(os.access(root / engine, os.X_OK), "Godot is not executable")
-    graph = check_host(root, engine)
+    pins = check_host(root / "host", engine)
     fxr, clr = ("libhostfxr.so", "libcoreclr.so") if linux else ("hostfxr.dll", "coreclr.dll")
     for pattern in ("host/.godot/imported/*", "engine/GodotSharp/**/*.dll",
                     f"runtime/dotnet/host/fxr/*/{fxr}",
                     f"runtime/dotnet/shared/Microsoft.NETCore.App/9.*/{clr}"):
         require(any(p.is_file() and p.stat().st_size for p in root.glob(pattern)), f"missing {pattern}")
-    return {"host_sha256": sha256(root / HOST), "engine_sha256": sha256(root / engine),
-            "engine": engine, "yuan_sha256": graph}
+    return dict(pins, engine_sha256=sha256(root / engine), engine=engine)
 
 
 def check_portable(root, files, linux):
@@ -251,7 +263,7 @@ def check_portable(root, files, linux):
                 require(os.access(root / "runtime/ffmpeg" / tool, os.X_OK), f"not executable: {tool}")
 
 
-def verify_rc(root):
+def verify_rc(root, *, source=None):
     doc = read_object(root / MANIFEST)
     require(doc.get("format") == "eratw-rc-1" and doc.get("limit_bytes") == LIMIT and
             type(doc.get("external_runtime")) is bool, "invalid release manifest")
@@ -263,8 +275,10 @@ def verify_rc(root):
     external = doc["external_runtime"]
     stamp = read_object(root / "candidate.json")
     linux = stamp.get("engine") in LINUX_ENGINES
-    required = ("candidate.json", "EXTERNAL_ASSETS.json", "Play.py", "Play" if linux else "Play.cmd", NATIVE, F002,
+    required = ("candidate.json", "EXTERNAL_ASSETS.json", "Play.py", "Play" if linux else "Play.cmd", NATIVE, F002, FRAMES, REPORT,
                 "mount/n01/native.identity", "runtime/tools/run_mounted_trial.py", "runtime/tools/n01/launch.py",
+                "runtime/tools/n01/publication.py", "runtime/tools/n01/scan_routes.py",
+                *(f"runtime/integrations/gemuera/{name}" for name in REGISTRIES),
                 "runtime/tools/modern_entry.py", "runtime/integrations/gemuera/NextWorkbench.tscn",
                 "runtime/tools/authoring/workbench_bridge.py")
     for name in required + (() if external else (ARCHIVE, LINUX_PYTHON if linux else PYTHON)):
@@ -288,12 +302,57 @@ def verify_rc(root):
                 "external runtime must be separate from the RC")
     require(stamp.get("pack_format") == "ETWKJ001" and stamp.get("pack_sha256") == files[NATIVE]["sha256"],
             "candidate identity mismatch")
-    if FRAMES in files:
-        validate_frames(root / FRAMES)
-    validate_f002(root / F002, stamp["pack_sha256"])
+    from tools.n01 import publication as gate
+    require(stamp.get("report_sha256") == files[REPORT]["sha256"], "W3 receipt changed")
+    identity = launch._receipt((root / "mount/n01/native.identity").read_text(encoding="ascii"))
+    require(identity["packageSha256"] == stamp["pack_sha256"], "RC runtime identity differs from package")
+    try:
+        report = gate.read_report(root / REPORT)
+        gate.check_files(root / NATIVE, report, identity)
+    except gate.Unverified as exc:
+        raise Unverified(str(exc)) from exc
+    require(totals["script_payload"] == report["fileBytes"] + report["requiredSidecarBytes"],
+            "unregistered script payload")
+    original = launch._local(asset_root(root, runtime, source) / "resources.pak")
+    require(original.is_file() and stamp.get("resources_sha256") == sha256(original),
+            "original resources.pak missing or changed")
     for key, value in binaries(runtime).items():
         require(stamp.get(key) == value, f"runtime mismatch: {key}")
     return doc, runtime, stamp
+
+
+def verify_host_selection(project, engine, stamp):
+    from tools.n01 import launch
+
+    for key, value in check_host(project, stamp["engine"]).items():
+        require(value == stamp[key], f"different prebuilt hosts: {key}")
+    require(sha256(launch._local(engine)) == stamp["engine_sha256"], "different Godot builds")
+
+
+def verified_runtime(pack, expected_sha256, bundle, game=None, *, source=None):
+    """One admission for measurements, route signoff and live comparisons."""
+    from tools.n01 import launch, publication as gate
+
+    if not bundle or not bundle.is_dir():
+        raise gate.Unverified("missing PA_BUNDLE")
+    bundle = launch._local(bundle)
+    mounted = bundle / NATIVE
+    receipt = bundle / REPORT if pack and launch._local(pack) == mounted else None
+    tables = bundle / "mount/tables"
+    report = gate.verify_candidate(pack, expected_sha256, game=game or tables, report_path=receipt)
+    try:
+        doc, runtime, stamp = verify_rc(bundle, source=source)
+    except Unverified as exc:
+        raise gate.Unverified(str(exc)) from exc
+    # verify_rc checks the mounted sidecars against this exact receipt.
+    receipt = receipt or pack.with_name(pack.name + ".report.json")
+    require(stamp["pack_sha256"] == expected_sha256 and stamp["report_sha256"] == gate.digest(receipt),
+            "RC package or publication receipt differs from W3")
+    if game is not None:
+        require(launch._csv(game, binary=True) == launch._csv(tables, binary=True), "RC tables differ from PA_GAME")
+    require(doc["layers"]["script_payload"] == report["scriptUpperBound"],
+            "RC script size differs from closed W3 budget")
+    return report, runtime, stamp
 
 
 def copy_input(src, dst, *, extensions=None, rid=None):
@@ -313,109 +372,15 @@ def copy_input(src, dst, *, extensions=None, rid=None):
         shutil.copy(src, dst)
 
 
-def frame_names():
-    from tools.n01.character_art import BADAPPLE_FRAMES
-
-    return [f"bad_apple{i}.txt" for i in range(1, BADAPPLE_FRAMES + 1)]
-
-
-def check_frame(data, name):
-    # Same ASCII grid and optional final newline as BadAppleSource.ReadFrame.
-    require(re.fullmatch(rb"(?:[ -~]{150}\r?\n){44}[ -~]{150}(?:\r?\n)?", data),
-            f"invalid Bad Apple frame: {name}")
-
-
-def frame_payload(source):
-    """Produce identical ZIP bytes for read-only sizing and for the staged RC."""
-    if source is None or not os.path.lexists(source / "bad"):
-        return b""
-    folder = source / "bad"
-    names = frame_names()
-    require(stat.S_ISDIR(regular(folder).st_mode) and {p.name for p in folder.iterdir()} == set(names),
-            f"Bad Apple requires exactly {len(names)} numbered frames")
-    buf = io.BytesIO()
-    with ZipFile(buf, "w") as archive:
-        for name in names:
-            path = folder / name
-            info = regular(path)
-            require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 45 * 152, f"Bad Apple size: {name}")
-            data = path.read_bytes()
-            check_frame(data, name)
-            entry = ZipInfo("bad/" + name)  # Fixed ZIP epoch, no local mtimes or absolute paths.
-            entry.create_system = 3
-            entry.external_attr = 0o100444 << 16
-            archive.writestr(entry, data, compress_type=ZIP_DEFLATED, compresslevel=6)
-    return buf.getvalue()
-
-
-def validate_frames(path):
-    with ZipFile(path) as archive:
-        require(archive.namelist() == ["bad/" + n for n in frame_names()], "incomplete Bad Apple index")
-        for item in archive.infolist():
-            require(item.compress_type == ZIP_DEFLATED and 0 < item.file_size <= 45 * 152
-                    and not stat.S_ISLNK(item.external_attr >> 16), "invalid Bad Apple record")
-            check_frame(archive.read(item), item.filename)
-
-
-def script_inputs(pack, paths):
-    result = list(paths)
-    companion = pack.with_name(pack.name + ".f002") if pack else None
-    if companion and os.path.lexists(companion) and all(p.absolute() != companion.absolute() for p in result):
-        result.append(companion)
-    return result
-
-
-def script_target(path):
-    return F002 if path.name.casefold() == "native.etw.f002" else "mount/n01/text/" + path.name
-
-
-def validate_f002(path, pin):
-    """Match F002Archive's pinned table and verify each bounded zlib stream."""
-    from tools.n01 import character_art as art
-
-    with path.open("rb") as stream:
-        require(stream.read(8) == b"F002AA01" and stream.read(32).hex() == pin, "F002 package mismatch")
-        table = stream.read(art.F002_PAGES * art._F002_ROW.size)
-        require(hashlib.sha256(table).hexdigest() == art._F002_INDEX, "F002 index mismatch")
-        for i, row in enumerate(art._F002_ROW.iter_unpack(table), 1):
-            length = stream.read(4)
-            n = int.from_bytes(length, "little")
-            require(len(length) == 4 and 0 < n <= art._MAX_PAGE + 64, f"F002 page boundary {i}")
-            record = stream.read(n)
-            reader = zlib.decompressobj()
-            try:
-                raw = reader.decompress(record, art._MAX_PAGE + 1)
-                raw.decode("utf-8")
-            except (zlib.error, UnicodeError) as exc:
-                raise ValueError(f"F002 corrupt page {i}") from exc
-            require(len(record) == n and reader.eof and not reader.unused_data and len(raw) == row[4]
-                    and hashlib.sha256(raw).digest() == row[5], f"F002 corrupt page {i}")
-        require(not stream.read(1), "F002 trailing bytes")
-
-
 def copy_archive(src, dst):
     from tools.n01 import launch
 
     src = launch._local(src)
     require(src.is_file() and not unwanted(dst), f"invalid archive: {src}")
     copy_input(src, dst)
-    validate_archive(dst)
+    from tools.n01.publication import validate_archive
+    validate_archive(dst, media=dst.name == "resources.pak")
     dst.chmod(0o444)
-
-
-def validate_archive(path):
-    """Reject traversal, ambiguous members and corrupt data without extracting."""
-    with ZipFile(path) as archive:
-        seen = set()
-        for item in archive.infolist():
-            name = PurePosixPath(item.filename.replace("\\", "/"))
-            require(name.parts and not name.is_absolute() and ".." not in name.parts and ":" not in str(name)
-                    and not stat.S_ISLNK(item.external_attr >> 16), f"unsafe archive member: {name}")
-            if not item.is_dir():
-                key = str(name).casefold()
-                require(key not in seen, f"duplicate archive member: {name}")
-                seen.add(key)
-        require(seen and archive.testzip() is None, f"empty or damaged archive: {path}")
 
 
 def prepare_game(source, game, temporary):
@@ -444,7 +409,7 @@ def runtime_files(stage):
     # Binary verification reads the compatibility layout from the same pinned source tree.
     required = ("tools/run_mounted_trial.py", "tools/modern_entry.py", "tools/compose_gemuera.py",
                 "tools/kojo_regex_overlay.py", "tools/mod_vm_hooks.py", "integrations/gemuera/NextWorkbench.tscn",
-                "integrations/gemuera/N01Compat/CompatDispatch.cs",
+                *(f"integrations/gemuera/{name}" for name in REGISTRIES),
                 *(f"tools/authoring/{name}.py" for name in (
                     "__init__", "__main__", "conservation", "document", "editor_service", "file_lock",
                     "preview_diff", "publication", "recovery", "validation", "workbench_bridge", "workspace")))
@@ -478,9 +443,9 @@ def copy_shell(stage, build, source, media, resources):
         (stage / "mount/media" / slot).mkdir(parents=True, exist_ok=True)
 
 
-def preflight(stage, build, external):
+def preflight(stage, build, external, source):
     interpreter = sys.executable if external else stage / (PYTHON if (stage / ENGINE).is_file() else LINUX_PYTHON)
-    env = dict(os.environ, PA_RUNTIME=str(build))
+    env = dict(os.environ, PA_RUNTIME=str(build), PA_SOURCE=str(source))
     result = subprocess.run([str(interpreter), "-I", "-B", "-X", "utf8", str(stage / "Play.py"), "--check"],
                             cwd=stage, capture_output=True, text=True, encoding="utf-8", errors="replace",
                             env=env, timeout=600)
@@ -490,12 +455,13 @@ def preflight(stage, build, external):
 
 
 def assemble(args):
-    from tools.n01 import launch
+    from tools.n01 import launch, publication as gate
+    from tools.n01.character_art import frame_payload
     from tools.run_mounted_trial import register_candidate
 
     if not args.pack or not args.pack.is_file() or args.pack.name != "native.etw":
         raise Unverified("missing formal native.etw")
-    if not args.expected_sha256 or not launch.DIGEST.fullmatch(args.expected_sha256):
+    if not args.expected_sha256:
         raise Unverified("missing independent SHA-256 for native.etw")
     if not args.source or not args.build or not args.build.is_dir() or not args.source.is_dir():
         raise Unverified("missing --source/PA_SOURCE or prebuilt --build/PA_RUNTIME")
@@ -504,7 +470,7 @@ def assemble(args):
     media = launch._local(args.media) if args.media else next(
         (launch._local(p) for p in (build / "media", build / "mount/media") if p.is_dir()), None)
     resources = launch._local(args.resources_pak or source / "resources.pak")
-    scripts = script_inputs(pack, [launch._local(p) for p in args.script_resource])
+    scripts = [launch._local(p) for p in args.script_resource]
     require(not out.exists(), f"output already exists: {out}")
     # An empty read-only .git mount at a cloud scratch root is not a checkout.
     for marker in (p / ".git" for p in out.parents):
@@ -515,59 +481,38 @@ def assemble(args):
         require(path is None or not (out.is_relative_to(path) or path.is_relative_to(out)),
                 f"output overlaps input: {path}")
     report_path = launch._local(pack.with_name(pack.name + ".report.json"))
-    if not report_path.is_file():
-        raise Unverified("missing formal W3 publication receipt")
-    report = read_object(report_path)
-    if (report.get("bootable") is not True or report.get("publishable") is not True
-            or report.get("isolated") or report.get("titleBound") is not True
-            or type(report.get("compiledUnits")) is not int or report["compiledUnits"] <= 0):
-        raise Unverified("no formal, bootable W3 publication")
-    size = pack.stat().st_size
-    require(type(report.get("fileBytes")) is int and report["fileBytes"] == size,
-            "W3 receipt byte count differs from native.etw")
-    require(len({p.name.casefold() for p in scripts}) == len(scripts), "duplicate script resource name")
-    if not any(script_target(p) == F002 for p in scripts):
-        raise Unverified("missing native.etw.f002")
-    require(resources not in scripts and all(p.name.casefold() != "resources.pak" for p in scripts),
-            "resources.pak belongs to media_assets")
-    frames = frame_payload(source)
-    require(not any(p.name.casefold() == Path(FRAMES).name for p in scripts),
-            "bad-apple.zip is reserved for PA_SOURCE/bad")
-    script_bytes = len(frames) + sum(p.stat().st_size for p in scripts)
-    check_budget(size + script_bytes)
-    pending, upper = report.get("pendingRouteRawBudget"), report.get("totalUpperBound")
-    if pending is None or upper is None:
-        raise Unverified("missing W3 script payload upper bound")
-    require(type(pending) is int and pending >= 0 and type(upper) is int and upper >= size,
-            "invalid W3 script payload upper bound")
-    check_budget(max(size + pending, upper) + script_bytes)
-    required = report.get("requiredSidecarBytes", 0)
-    require(type(required) is int and 0 <= required <= script_bytes - len(frames), "required script sidecars incomplete")
-    pins = binaries(build)
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".rc-", dir=out.parent) as tmp:
         stage = Path(tmp) / "release-candidate"
         stage.mkdir()
         mounted = prepare_game(source, game, Path(tmp) / "game")
-        stamp = register_candidate(stage, mounted, pack)
-        for digest in (args.expected_sha256, report.get("packageSha256")):
-            require(digest is None or digest == stamp["pack_sha256"], "native.etw SHA-256 mismatch")
+        try:
+            report = gate.verify_candidate(pack, args.expected_sha256, game=mounted)
+        except gate.Unverified as exc:
+            raise Unverified(str(exc)) from exc
+        gate.check_source(report, source)
+        require(len({p.name.casefold() for p in scripts}) == len(scripts), "duplicate script resource")
         for path in scripts:
-            target = script_target(path)
-            if target == F002:
-                copy_input(launch._local(path), stage / target)
-                validate_f002(stage / target, stamp["pack_sha256"])
-                (stage / target).chmod(0o444)
-            else:
-                copy_archive(path, stage / target)
-        if frames:
-            target = stage / FRAMES
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(frames)
-            target.chmod(0o444)
+            name = "native.etw.f002" if path.name == "native.etw.f002" else "text/" + path.name
+            require(name in report["sidecars"] and sha256(path) == report["sidecars"][name]["sha256"],
+                    f"script resource must be bound by W3: {name}")
+        if not resources.is_file() or not (source / "resources.pak").is_file():
+            raise Unverified("missing original resources.pak")
+        original = sha256(source / "resources.pak")
+        require(sha256(resources) == original, "resources.pak differs from PA_SOURCE")
+        require(hashlib.sha256(frame_payload(source)).hexdigest() == report["sidecars"]["text/bad-apple.zip"]["sha256"],
+                "PA_SOURCE/bad frame bytes differ from W3")
+        pins = binaries(build)
+        stamp = register_candidate(stage, mounted, pack, publication=report)
+        require(stamp["pack_sha256"] == args.expected_sha256, "native.etw changed while mounting")
+        copy_input(report_path, stage / REPORT)
+        require(gate.read_report(stage / REPORT) == report, "W3 receipt changed while mounting")
+        stamp.update(report_sha256=sha256(stage / REPORT), resources_sha256=original)
         external = args.external_runtime
         if not external:
             copy_shell(stage, build, source, media, resources)
+        else:
+            gate.validate_archive(resources, media=True)
         runtime_files(stage)
         copy_input(HERE, stage / "Play.py")
         if pins["engine"] in LINUX_ENGINES:
@@ -589,9 +534,9 @@ def assemble(args):
         }))
         write_manifest(stage, external)
         receipt = read_object(stage / MANIFEST)
-        require(receipt["layers"]["script_payload"] == report["fileBytes"] + script_bytes,
+        require(receipt["layers"]["script_payload"] == report["fileBytes"] + report["requiredSidecarBytes"],
                 "script payload changed while staging")
-        preflight(stage, build, external)
+        preflight(stage, build, external, source)
         require((stage / MANIFEST).read_bytes() == encode(receipt) and inventory(stage) == receipt["files"],
                 "preflight modified the RC")
         require(not out.exists(), f"output already exists: {out}")
@@ -599,11 +544,14 @@ def assemble(args):
     return out
 
 
-def asset_root(root, runtime):
+def asset_root(root, runtime, source=None):
     from tools.n01 import launch
 
-    if root != runtime and os.getenv("PA_SOURCE"):
-        return launch._local(Path(os.environ["PA_SOURCE"]))
+    if root != runtime:
+        source = source or os.getenv("PA_SOURCE")
+        if not source:
+            raise Unverified("external resources missing: PA_SOURCE")
+        return launch._local(Path(source))
     return root / "mount"
 
 
@@ -624,11 +572,12 @@ def soundtrack(assets):
 
 
 @contextmanager
-def mounted_media(root, runtime, game):
+def mounted_media(root, runtime, game, *, source=None):
     """Expose one private archive to the native background and modern media readers."""
     from tools.n01 import launch
 
-    assets = asset_root(root, runtime)
+    from tools.n01.character_art import frame_names, check_frame
+    assets = asset_root(root, runtime, source)
     archive = launch._local(assets / "resources.pak")
     grids = root / FRAMES
     local = game / "resources.pak"
@@ -672,19 +621,20 @@ def mounted_media(root, runtime, game):
         local.unlink(missing_ok=True)
 
 
-def run_host(root, runtime, data, home, session):
+@contextmanager
+def presentation(root, runtime, session):
+    """One media mount, platform environment and scene selection for RC and controlled runs."""
     from tools.n01 import launch
-    from tools.run_mounted_trial import mounted_presentation, preference_directory
+    from tools.run_mounted_trial import mounted_presentation
 
     external = root != runtime
     assets = asset_root(root, runtime)
     media = runtime / "media" if external else assets / "media"
     if external and not media.is_dir():
         media = runtime / "mount/media"
-    prefs = preference_directory(home)
     dotnet = runtime / "runtime/dotnet"
     env = dict(session.env, DOTNET_ROOT=str(dotnet), DOTNET_ROOT_X64=str(dotnet), DOTNET_MULTILEVEL_LOOKUP="0",
-               ERATW_N01_LOCAL_LARGE_PACK="384", ERATW_N01_PREFERENCES=str(prefs),
+               ERATW_N01_LOCAL_LARGE_PACK="384",
                ERATW_AUTHORING_ROOT=str(root / "runtime"), ERATW_AUTHOR_PYTHON=sys.executable)
     if not external:
         env.pop("PA_SOURCE", None)
@@ -699,22 +649,53 @@ def run_host(root, runtime, data, home, session):
         env["ERATW_BOOT_MEDIA"] = str(launch._local(boot[0]))
     if (runtime / "runtime/ffmpeg").is_dir():
         env["ERATW_FFMPEG_DIR"] = str(launch._local(runtime / "runtime/ffmpeg"))
+    options = mounted_presentation(runtime, False, binary=True, media=media)
+    with mounted_media(root, runtime, session.game) as selected:
+        env["ERATW_MEDIA_ROOT"] = str(selected)
+        yield env, options
+
+
+def controlled_host(root, session, project, godot, render, options, pin):
+    """Run an isolated developer or live replay instance against the selected RC."""
+    from tools.n01 import launch
+    from tools.run_player import host_command
+
+    root = launch._local(root)
+    _, runtime, stamp = verify_rc(root)
+    verify_host_selection(project, Path(godot), stamp)
+    require(pin and stamp["pack_sha256"] == pin == session.env["ERATW_N01_SHA256"],
+            "controlled session differs from independent candidate")
+    marker = (root / "mount/n01/native.identity").read_text(encoding="ascii")
+    require(session.env["ERATW_N01_IDENTITY"] == marker, "controlled session identity mismatch")
+    pack = Path(session.env["ERATW_N01_PACK"])
+    if pack != root / NATIVE:
+        from tools.n01 import publication as gate
+        gate.check_files(pack, gate.read_report(root / REPORT), launch._receipt(marker))
+    with presentation(root, runtime, session) as (env, mounted):
+        command = host_command(project, godot, session.game, render, [*options, *mounted])
+        return session.run(command, cwd=project, env=env)
+
+
+def run_host(root, runtime, data, home, session):
+    from tools.n01 import launch
+    from tools.run_mounted_trial import preference_directory
+
+    prefs = preference_directory(home)
     host = runtime / "host"
     cmd = [str(engine_path(runtime)), "--path", str(host), "res://Next/NextWorkbench.tscn", "--",
            f"--game-root={session.game}", f"--next-n01-checkpoint-root={data / 'n01-checkpoints'}"]
-    cmd.extend(mounted_presentation(runtime, False, binary=True, media=media))
     with launch.exclusive(prefs.parent / "mounted-player.lock"):
-        with mounted_media(root, runtime, session.game) as selected:
-            env["ERATW_MEDIA_ROOT"] = str(selected)
-            return session.run(cmd, cwd=host, env=env)
+        with presentation(root, runtime, session) as (env, options):
+            env["ERATW_N01_PREFERENCES"] = str(prefs)
+            return session.run([*cmd, *options], cwd=host, env=env)
 
 
-def play(root, argv=None):
+def play(root, argv=None, *, source=None):
     parser = argparse.ArgumentParser(description="Verify and play the registered native RC.", allow_abbrev=False)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--data-root", type=Path)
     args = parser.parse_args(argv)
-    doc, runtime, stamp = verify_rc(root)
+    doc, runtime, stamp = verify_rc(root, source=source)
     from tools.n01 import launch
     from tools.run_mounted_trial import mounted_session, player_directory
 
@@ -732,7 +713,7 @@ def play(root, argv=None):
             require(session.env["ERATW_N01_IDENTITY"] == marker, "native.identity mismatch")
             if args.check:
                 if FRAMES in doc["files"]:
-                    with mounted_media(root, runtime, session.game):
+                    with mounted_media(root, runtime, session.game, source=source):
                         session.verify()
                 print(CHECKED, json.dumps(doc["layers"], sort_keys=True))
                 return 0
@@ -755,7 +736,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.verify:
-            return play(args.verify.resolve(strict=True), ["--check"])
+            root = args.verify.resolve(strict=True)
+            if not args.expected_sha256:
+                raise Unverified("missing independent SHA-256 for RC verification")
+            require(sha256(root / NATIVE) == args.expected_sha256, "RC differs from independent SHA-256")
+            return play(root, ["--check"], source=args.source)
         out = assemble(args)
         print(f"Created {out}")
         return 0

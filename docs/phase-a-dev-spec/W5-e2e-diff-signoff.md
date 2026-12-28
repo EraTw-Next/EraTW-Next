@@ -127,7 +127,8 @@ D6 生效投影共 **28 组 / 49 事件 / 104,538 字符**，已归属 22,880。
 7. 全量 ≤171,000,000 B。A 双入口各 x4 ≤350 ms 且 x5 ≤400 ms，毛刺有归因。B 每轮目标 ≤1,000 ms，超标据实失败，仅同轮 T_host >650 ms 且证实宿主原因并单列优化时不阻断容器。
 8. 八窗最大常驻增量 ≤314,572,800 B。常量命中率 100%，构造、临时字典、数组、拼键各 0，违规栈为空且监测点非空。核心旧求值与二次解释 0，同工作量处理更快且吞吐更高，超出波动。
 
+完整输入、独立摘要、RC 组装及签收顺序见[候选执行手册](W3-W5-candidate-runbook.md)。
+
 ```powershell
-python -B -X utf8 tools/phase_a_e2e.py --reference "$env:PA_REF" --host "$env:PA_NEXT" --package "$env:PA_OUT/W4/native.etw" --seeds 4981 261127 --out "$env:PA_OUT/W5"
-python -B -X utf8 tools/benchmark_kojo.py --package "$env:PA_OUT/W4/native.etw" --stage final
+python -B -X utf8 tools/phase_a_e2e.py --reference "$env:PA_REF" --host "$env:PA_NEXT" --package "$env:PA_OUT/W4/native.etw" --expected-sha256 "$env:PA_PACKAGE_SHA256" --seeds 4981 261127 --out "$env:PA_OUT/W5" --measure-final
 ```

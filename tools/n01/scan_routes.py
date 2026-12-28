@@ -17,7 +17,6 @@ import sys
 from collections import Counter, defaultdict
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
-from struct import unpack_from
 from typing import Any
 
 FORMAT = "ETWKJ001"
@@ -642,46 +641,15 @@ def _normalise_package_rows(document: Any) -> tuple[dict[tuple[str, int, str, st
 
 def _binary_package_routes(data: bytes) -> tuple[dict[tuple[str, int, str, str, str, str], dict[str, Any]], list[str], dict[str, Any]]:
     try:
-        from .binary_verify import PackageView, records
+        from .binary_verify import PackageView
 
         view = PackageView.__new__(PackageView)
         view._open(BytesIO(data))
-        symbols: dict[int, tuple[int, str]] = {}
-        for item in records(view.catalog):
-            if len(item) < 9:
-                raise ValueError("catalog record too short")
-            number = unpack_from("<I", item, 0)[0]
-            role = item[4]
-            length = unpack_from("<I", item, 5)[0]
-            if 9 + length != len(item):
-                raise ValueError("catalog record length")
-            symbols[number] = (role, item[9:].decode("utf-8"))
-
-        def symbol(number: int, role: int, optional: bool = False) -> str:
-            if number == 0 and optional:
-                return ""
-            value = symbols.get(number)
-            if value is None or value[0] != role:
-                raise ValueError(f"package symbol role mismatch: {number}/{role}")
-            return value[1]
-
-        result: dict[tuple[str, int, str, str, str, str], dict[str, Any]] = {}
-        errors: list[str] = []
-        for row in view.roots:
-            key = (
-                symbol(row[0], 1), row[1], symbol(row[2], 2, True), symbol(row[3], 3),
-                symbol(row[4], 4), symbol(row[5], 5, True),
-            )
-            if key in result:
-                errors.append("duplicate-package-route")
-                continue
-            result[key] = {
-                "route": _route_dict(key),
-                "target": {"block": row[6], "node": row[7]},
-            }
+        result = {key: {"route": _route_dict(key), "target": {"block": block, "node": node}}
+                  for key, (block, node) in view.routes()}
         identity = dict(view.header_identity)
         identity["packageSha256"] = hashlib.sha256(data).hexdigest()
-        return result, sorted(set(errors)), identity
+        return result, [], identity
     except Exception as exc:  # binary_verify already gives a precise structural error
         raise _InputError(f"package-invalid: {exc}") from exc
 
@@ -812,6 +780,7 @@ def _load_ledger(sources_path: Path, missing_path: Path | None) -> tuple[list[di
 
 def _validate_ledger_root(root: Path, rows: list[dict[str, Any]]) -> tuple[dict[str, bytes], list[str]]:
     cache: dict[str, bytes] = {}
+    verified = {}
     errors: list[str] = []
     for row in rows:
         relative = row["source_path"]
@@ -824,20 +793,286 @@ def _validate_ledger_root(root: Path, rows: list[dict[str, Any]]) -> tuple[dict[
             if not stat.S_ISREG(info.st_mode):
                 errors.append("source-path-not-regular-file")
                 continue
-            data = cache.setdefault(relative, target.read_bytes())
+            if relative not in cache:
+                data = cache[relative] = target.read_bytes()
+                verified[relative] = hashlib.sha256(data).hexdigest(), len(data.decode("utf-8-sig", errors="replace").splitlines())
+            data = cache[relative]
         except OSError as exc:
             errors.append(f"source-unreadable: {exc}")
             continue
         digest = row["source_sha256"]
         if len(digest) == 64 and all(char in "0123456789abcdefABCDEF" for char in digest):
-            if hashlib.sha256(data).hexdigest().casefold() != digest.casefold():
+            if verified[relative][0] != digest.casefold():
                 errors.append("source-digest-mismatch")
         first, last = row["source_lines"]
-        if last > len(data.decode("utf-8-sig", errors="replace").splitlines()):
+        if last > verified[relative][1]:
             errors.append("source-line-range-outside-file")
         if row["source_bytes"] is not None and row["source_bytes"][1] > len(data):
             errors.append("source-byte-range-outside-file")
     return cache, sorted(set(errors))
+
+
+class CompiledSources:
+    """Observe verified frames. Archived text and unused kind-7 rows cannot supply a body."""
+
+    def __init__(self, books, rows, events):
+        self.declarations = {}
+        self.lines = defaultdict(list)
+        for book in books:
+            for f in book.functions:
+                path, line = f["path"], f["line"]
+                self.declarations[path, line] = f
+                self.lines[path].append(line)
+        for lines in self.lines.values():
+            lines.sort()
+        self.frames = defaultdict(set)
+        self.outputs = defaultdict(set)
+        self.calls = defaultdict(set)
+        self.call_sites = defaultdict(set)
+        self.returns = set()
+        self.literals = defaultdict(list)
+        self.origins = set()
+        self.wanted = {(r["source_path"], *r["source_lines"]) for r in rows}
+        self.wanted.update((r["路径相对4.981"], int(r["首行"]), int(r["末行"])) for r in events)
+        self.routes = {}
+
+    def literal(self, node, ref):
+        self.literals[ref[0]].append((ref[1], node))
+
+    def collect(self, graph, covered):
+        from bisect import bisect_right
+        from functools import lru_cache
+        from struct import unpack_from
+        from .binary_verify import SOURCE, records
+
+        view = graph.view
+        self.routes = dict(view.routes())
+        for child, parents in graph.parents.items():
+            for parent in parents:
+                self.calls[parent].add(child)
+        # Read each text page once. Controls, colours and whitespace aren't dialogue.
+        voiced = set()
+        for block, uses in self.literals.items():
+            literals = list(records(view.block(block)))
+            voiced.update(node for index, node in uses if literals[index-1].decode("utf-8").strip())
+        self.literals.clear()
+
+        @lru_cache(maxsize=8)
+        def sources(block):
+            return [SOURCE.unpack(data) for data in records(view.block(block))]
+
+        for block, desc in view.blocks.items():
+            if desc[1] == 7:
+                for symbol, _, first, last, occurrence, start, stop in sources(block):
+                    loc = (graph.symbol(symbol, 7), first, last)
+                    if occurrence == 1 and loc in self.wanted:
+                        self.origins.add((*loc, start, stop))
+            if desc[1] != 1:
+                continue
+            for index, node in enumerate(records(view.block(block)), 1):
+                key = block, index
+                frame = covered[key]
+                if node[0] == 6:
+                    self.returns.add(frame)
+                # Only the primary origin owns this node. Adapter nodes also
+                # carry the child's declaration as secondary provenance.
+                page, row = unpack_from("<II", node, 4)
+                symbol, _, first, last, *_ = sources(page)[row-1]
+                path = graph.symbol(symbol, 7)
+                lines = self.lines.get(path)
+                if not lines or first < lines[0]:
+                    continue
+                loc = path, lines[bisect_right(lines, first)-1]
+                if last > self.declarations[loc]["end"]:
+                    continue
+                self.frames[loc].add(frame)
+                if key in voiced:
+                    self.outputs[loc].add(frame)
+                if node[0] == 7:
+                    child = unpack_from("<II", graph.nodes[key][1])
+                    self.call_sites[child].add((frame, path, first))
+
+    def walk(self, entries, *, links=None, allowed=None):
+        links = self.calls if links is None else links
+        seen = set(entries)
+        todo = list(seen)
+        while todo:
+            for target in links[todo.pop()] - seen:
+                if allowed is not None and target not in allowed:
+                    continue
+                seen.add(target)
+                todo.append(target)
+        return seen
+
+    def target(self, key, loc):
+        # A parameter adapter must call the actual event. An unrelated descendant
+        # somewhere in a dispatch tree cannot stand in for a route target.
+        ref = self.routes.get(key)
+        if not ref:
+            return set()
+        if ref in self.frames[loc]:
+            return {ref}
+        return {child for child in self.calls[ref] & self.frames[loc]
+                if any(parent == ref for parent, _, _ in self.call_sites[child])}
+
+    def prove(self, root, rows, events, hashes, books):
+        """Match W1/W4 to the verified binary, independently of historical target names."""
+        from .batch import frozen_arms
+        from .kojo_dispatch import _COM, _REF
+        from .kojo_state import _COMMON
+        from .kojo_relink import Original, SENDER, SENDER_SHA
+        from .w4_d_pack import _SEND
+
+        parents = defaultdict(set)
+        for caller, targets in self.calls.items():
+            for child in targets:
+                parents[child].add(caller)
+        owners = defaultdict(set)
+        for loc, frames in self.frames.items():
+            f = self.declarations[loc]
+            for frame in frames:
+                owners[frame].add((f["actor"], f["author"], loc[0]))
+        # An unattached cycle cannot certify its own callers. The decoder has
+        # checked every typed edge and continuation before this traversal.
+        live = self.walk(ref for k, ref in self.routes.items() if k[3] != "compat")
+        public = self.walk(ref for k, ref in self.routes.items()
+                           if k[0] == "system" and k[3] in ("scene", "dispatch"))
+        self.public = {}
+        for path in (_COM, _COMMON, SENDER):
+            name = Path(path).stem
+            refs = {ref for loc, frames in self.frames.items() if loc[0] == path
+                    for ref in frames & self.returns & public if self.calls[ref] or parents[ref] & public}
+            self.public[name] = {"path": path, "verified": bool(refs) and path in hashes
+                                 and (path not in _REF or hashes[path] == _REF[path]), "targets": sorted(refs)}
+        senders = {ref for loc, frames in self.frames.items() if loc[0] == SENDER and
+                   self.declarations[loc]["name"].upper() == "KOJO_MESSAGE_SEND" and hashes.get(SENDER) == SENDER_SHA
+                   for ref in frames & public}
+
+        self.private = set()
+        self.frozen = set()
+        self.event_keys = {}
+        self.pending = []
+        self.events = []
+        frozen = frozen_arms(hashes, events) or {}
+        originals = {}
+        for row in events:
+            path, line, last = row["路径相对4.981"], int(row["首行"]), int(row["末行"])
+            loc = path, line
+            if path not in originals:
+                originals[path] = Original((root / path).read_bytes())
+            raw = originals[path]
+            actor, author, name = int(row["角色"]), row["作者"], row["入口"]
+            key = "kojo", actor, author, "event", name, ""
+            self.event_keys[loc] = key
+            record = dict(row=row["跳过CSV行"], tier=row["分层"], path=path, line=line, last=last, key=key)
+            function = self.declarations.get(loc)
+            if (not function or (function["actor"], function["author"]) != (actor, author)
+                    or raw.sha != hashes.get(path) or raw.heads.get(line) != name.casefold()
+                    or not 1 <= line <= last < len(raw.offsets)
+                    or (path, line, last, raw.offsets[line-1], raw.offsets[last]) not in self.origins):
+                self.pending.append(dict(record, reason="original interval or owner"))
+                continue
+            if row["分层"] == "Tier 2":
+                if frozen.get(loc) != (name, actor, author) or self.frames[loc] or key in self.routes:
+                    self.pending.append(dict(record, reason="unproved frozen source"))
+                    continue
+                self.frozen.add(loc)
+                self.events.append(dict(record, disposition="FROZEN_SOURCE"))
+                continue
+            # A private child is only admitted through its actual parent or
+            # original public sender. A recursive self-call cannot be a sender.
+            frames = self.frames[loc] & live
+            site = next((n for n, ids in _SEND.items() if int(record["row"]) in ids), None)
+            if site:
+                callers = {p for frame in frames for p, src, n in self.call_sites[frame]
+                           if p in senders and (src, n) == (SENDER, site)}
+            else:
+                callers = {p for frame in frames for p in parents[frame] & live - self.frames[loc]
+                           if any((a, b) == (actor, author) for a, b, _ in owners[p])}
+            if not frames or not frames <= self.returns or (function["direct"] and not self.outputs[loc] & frames):
+                self.pending.append(dict(record, reason="missing live body or return"))
+            elif record["row"] == "121" and not any(
+                    p in self.frames[path, 17] and (src, n) == (path, 21)
+                    for frame in frames for p, src, n in self.call_sites[frame]):
+                self.pending.append(dict(record, reason="missing COM300 parent call"))
+            elif not site and self.target(key, loc):
+                self.events.append(dict(record, disposition="ROUTED", target=self.routes[key]))
+            elif key not in self.routes and callers:
+                self.private.add(loc)
+                self.events.append(dict(record, disposition="CALLED", callers=sorted(callers)))
+            else:
+                self.pending.append(dict(record, reason="unresolved route or sender"))
+
+        self.missing = []
+        self.recovered = set()
+        for row in rows:
+            path, (first, last) = row["source_path"], row["source_lines"]
+            loc = path, first
+            f = self.declarations.get(loc)
+            if (not row["source_bytes"] or (path, first, last, *row["source_bytes"]) not in self.origins
+                    or hashes.get(path) != row["source_sha256"] or not f
+                    or f["name"].casefold() != row["entry"].casefold()
+                    or (f["actor"], f["author"]) != (row["actor"], row["author"])
+                    or not (self.frames[loc] or loc in self.frozen)):
+                self.missing.append(row["function_id"])
+            else:
+                self.recovered.add(row["function_id"])
+
+        self.slots = {}
+        for book in books:
+            if not book.active or book.actor is None or len(book.selectors) != 1:
+                continue
+            selector = book.selectors[0]
+            resolver = next(f for f in book.functions if f["name"].upper() == selector)
+            entry = resolver["path"], resolver["line"]
+            routes, reachable, wrong = [], set(), []
+            local = {ref for f in book.functions for ref in self.frames[f["path"], f["line"]]}
+            direct = {ref for f in book.functions if f["direct"] for ref in self.outputs[f["path"], f["line"]]}
+            # Propagate only through the same book. A different event cannot
+            # replace a lost body unless an actual call connects the two.
+            audible = self.walk(direct, links=parents, allowed=local)
+            own = []
+            for f in book.functions:
+                if f["kind"] != "event":
+                    continue
+                loc = f["path"], f["line"]
+                if loc in self.private or loc in self.frozen:
+                    continue
+                key = self.event_keys.get(loc, ("kojo", book.actor, book.author, "event", f["key"], ""))
+                routes.append(key)
+                targets = self.target(key, loc)
+                if (not targets or f["conflict"] or f["direct"] and not targets & self.outputs[loc]
+                        or f["implemented"] and not targets & audible):
+                    wrong.append(key)
+                else:
+                    reachable.update(targets)
+                    if targets & audible:
+                        own.append(loc)
+            self.slots[book.actor, book.author, selector] = dict(
+                routes=routes, wrong=wrong, bodies=own, selector=bool(self.frames[entry]),
+                returns=bool(reachable) and reachable <= self.returns and
+                        all(self.routes.get(key) in self.returns for key in routes),
+                cutout=bool(self.frames[entry]) and self.frames[entry] <= self.returns)
+
+
+def _compiled_evidence(path, root, inputs, books, rows, native):
+    from . import trace_sources as w1
+    from .batch import game_inputs
+    from .binary_verify import verify_package
+
+    if native is None:
+        events = w1.effective_events(w1.validate_tables(inputs))
+        hashes = {p.relative_to(root).as_posix(): w1.sha256(p.read_bytes()) for p in game_inputs(root)}
+        tables = tuple((p, bytes.fromhex(h)) for p, h in hashes.items() if p.startswith("CSV/"))
+    else:
+        events, hashes, tables = native
+    compiled = CompiledSources(books, rows, events)
+    actual = {}
+    identity = verify_package(path.read_bytes(), native=True, tables=tables, source_digests=actual, observe=compiled)
+    if not actual or any(hashes.get(key) != value for key, value in actual.items()):
+        raise ValueError("PACK_DIGEST: unexpected binary source")
+    compiled.prove(root, rows, events, hashes, books)
+    return compiled, identity
 
 
 def _derive_root_inputs(source_root: Path, parameter_roots: dict) -> tuple[dict[str, Any], list[str]]:
@@ -850,7 +1085,7 @@ def _derive_root_inputs(source_root: Path, parameter_roots: dict) -> tuple[dict[
         if stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT):
             return {}, ["source-tree-symlink"]
     try:
-        from .kojo_delta import digest, logic, read_tree
+        from .kojo_delta import read_tree, unsigned_default
 
         books, _ = read_tree(source_root)
     except Exception as exc:
@@ -888,9 +1123,7 @@ def _derive_root_inputs(source_root: Path, parameter_roots: dict) -> tuple[dict[
         }
         # The verified slot-0 presence probe returns 1 without writing RESULTS.
         # The menu label is presentation only: never manufacture an author.
-        if ((book.actor, book.author, selector) == (159, "", "M_KOJO_K159")
-                and not resolver["conflict"] and resolver["logic_hash"] == digest(
-                    [logic(s) for s in ("(ARG)", "#LOCALSIZE 1", "#LOCALSSIZE 1", "RETURN 1")])):
+        if unsigned_default(book):
             row["unsigned_default"] = True
         if parameter_roots:
             for f in book.functions:
@@ -899,12 +1132,13 @@ def _derive_root_inputs(source_root: Path, parameter_roots: dict) -> tuple[dict[
                 origin = (book.actor, book.author, f["path"], f["line"], f["name"].upper())
                 if origin in parameter_roots:
                     parameter_roots[origin]["route"] = ("kojo", book.actor, book.author, "event", f["key"], "")
-        menus.append(dict(row))
-        declarations.append(dict(row))
-    return {"menu": menus, "declarations": declarations, "derived_from_selector": True}, errors
+        menus.append({key: value for key, value in row.items() if key != "routes"})
+        declarations.append(row)
+    return {"menu": menus, "declarations": declarations, "derived_from_selector": True, "_books": books}, errors
 
 
-def _load_inputs(path: Path, source_root: Path | None, parameter_roots: dict) -> tuple[dict[str, Any], Path | None, list[str]]:
+def _load_inputs(path: Path, source_root: Path | None, parameter_roots: dict, *, original=False
+                 ) -> tuple[dict[str, Any], Path | None, list[str]]:
     errors: list[str] = []
     if path.is_file():
         manifest_path, path_error = _safe_file(path, "inputs")
@@ -920,7 +1154,9 @@ def _load_inputs(path: Path, source_root: Path | None, parameter_roots: dict) ->
         if path_error:
             return {}, None, [f"inputs-{path_error}"]
         manifest_path = None
-        for name in _INPUT_MANIFEST_NAMES:
+        # A standalone JSON audit must never override the original selector
+        # when compiling or checking a frozen W1 ledger.
+        for name in (() if original else _INPUT_MANIFEST_NAMES):
             candidate = base / name
             if candidate.exists():
                 manifest_path, candidate_error = _safe_file(candidate, "inputs-manifest")
@@ -1136,6 +1372,7 @@ def scan_author_slots(
     inputs: Path | str,
     missing: Path | str | None = None,
     source: Path | str | None = None,
+    *, native=None,
 ) -> dict[str, Any]:
     """Scan explicit menu/declaration slots against a package and W1 ledger.
 
@@ -1173,7 +1410,8 @@ def scan_author_slots(
         {"function_id": r["function_id"], "source_path": r["source_path"], "line": r["source_lines"][0], "route": None}
         for r in ledger if r["function_id"] in _W3_PARAMETER_ROOT_IDS and r["coverage_kind"] == "ORIGINAL_AUTHOR"
     }
-    document, root, input_errors = _load_inputs(Path(inputs), source_root, parameter_roots)
+    original = native is not None or (Path(inputs) / "04-functions-2595.csv").is_file()
+    document, root, input_errors = _load_inputs(Path(inputs), source_root, parameter_roots, original=original)
     source_derived = document.get("derived_from_selector") is True
     # Standalone manifests resolve their own relative source paths unless overridden.
     if source is None and root is not None and not input_errors and not document.get("derived_from_selector"):
@@ -1194,6 +1432,7 @@ def scan_author_slots(
 
     package_routes: dict[tuple[str, int, str, str, str, str], dict[str, Any]] = {}
     package_identity: dict[str, Any] = {}
+    package_errors = []
     if package_path is not None:
         try:
             package_routes, package_errors, package_identity = _load_package(package_path)
@@ -1202,6 +1441,27 @@ def scan_author_slots(
             errors.append(str(exc))
     source_bytes, source_errors = _validate_ledger_root(source_root, ledger)
     errors.extend(source_errors)
+    compiled = None
+    if source_derived and package_identity.get("format") == FORMAT and not errors:
+        try:
+            compiled, verified = _compiled_evidence(package_path, source_root, Path(inputs), document["_books"], ledger, native)
+            if package_identity["packageSha256"] != verified["packageSha256"]:
+                raise ValueError("W4 package changed during verification")
+            package_identity.update(verified)
+            report.update(pendingEvents=compiled.pending, eventEvidence=compiled.events,
+                          missingIntervals=compiled.missing, tracedIntervals=len(compiled.recovered))
+            for row in document["declarations"]:
+                proof = compiled.slots[row["actorNO"], row["author"], row["slot"]]
+                row["routes"] = proof["routes"]
+                row["public_dependencies"] = compiled.public
+                row["return_evidence"] = {"verified": proof["returns"], "kind": "compiled return"}
+                row["cutout_evidence"] = {"verified": proof["cutout"], "kind": "selector return"}
+        except (OSError, ValueError, KeyError, IndexError) as exc:
+            if native is not None:
+                raise
+            errors.append(f"compiled-source-check: {exc}")
+    if native is not None and compiled is None:
+        errors.append("verified binary with original selectors required")
     # EDGE_VERIFY: a registered six-key target in W4/native.etw is not evidence of argument delivery.
     report["w3_parameter_roots"] = []
     for item in sorted(parameter_roots.values(), key=lambda item: item["function_id"]):
@@ -1294,6 +1554,12 @@ def scan_author_slots(
         body_state, body_author, body_source, body_reason = _body_info(
             declaration, route_key, package_targets, source, source_root
         )
+        proof = compiled.slots.get(selected["slot_key"]) if compiled else None
+        if proof:
+            body_source = proof["bodies"]
+            body_author = selected["author"]
+            body_reason = None if body_source and not proof["wrong"] else "AUTHOR_BODY_MISSING"
+            body_state = "PRESENT_BODY" if not body_reason else "MISSING_BODY"
         package_route: Any
         package_target: Any
         if len(present_package_items) == 1:
@@ -1359,9 +1625,11 @@ def scan_author_slots(
             reasons.append("RETURN_OR_CUTOUT_MISSING")
         if body_state == "SILENT_UNPROVEN":
             reasons.append("SILENT_UNPROVEN")
-        if missing_matches:
+        if any(not compiled or item["function_id"] not in compiled.recovered for item in missing_matches):
             reasons.append("MISSING_SOURCE_UNVERIFIED")
-        if not source_matches:
+        # D3 enumerates the 180 zero-coverage files, not the entire game.
+        # For other books require the original selector in the verified core.
+        if (not source_matches and not proof) or (proof and not proof["selector"]):
             reasons.append("SOURCE_LEDGER_INCOMPLETE")
         reasons = sorted(set(reasons), key=lambda value: _GAP_ORDER.index(value) if value in _GAP_ORDER else len(_GAP_ORDER))
         slot["first_gap"] = _first_gap(slot, reasons)
@@ -1409,7 +1677,7 @@ def scan_author_slots(
     if errors or not report["denominator"]["match"]:
         report["status"] = "INPUT_INCOMPLETE"
         report["exit_code"] = 2
-    elif report["gaps"] or report["invalid"]:
+    elif report["gaps"] or report["invalid"] or (compiled and (compiled.pending or compiled.missing)):
         report["status"] = "FAIL"
         report["exit_code"] = 1
     else:

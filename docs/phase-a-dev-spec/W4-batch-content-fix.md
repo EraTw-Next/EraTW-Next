@@ -143,9 +143,11 @@ D6 行 120、121 是一个父子链。17–23 行父入口 `M_KOJO_EGG_MESSAGE_C
 6. 全量编包一次，来源未决、未确认删改、真丢编均为 0。123/123、180/180 分别可追，Tier 1 的 74 个事件有实证或确证原生静默。
 7. 全量扫描可选作者正文缺口 **0**。在隔离候选中移去实际选中正文只留标识、颜色和其他作者，扫描退出 1 并指出 AUTHOR_BODY_MISSING。正常 0，输入或来源不完整 2。
 
+完整输入、独立摘要、RC 组装及签收顺序见[候选执行手册](W3-W5-candidate-runbook.md)。
+
 ```powershell
 python -B -X utf8 tools/offline_build.py --upstream .local/release-040/host --source .local/b05-ytevjr2f/packages --dotnet .local/win-wave1/sdk9/dotnet.exe
 python -B -X utf8 -m pytest -q tests/test_n01_kojo_candidate.py::test_author_and_aunn tests/test_n01_runtime.py::test_shared_state tests/test_n01_tail_media.py::test_shared_scene tests/test_editor_translation.py::test_story_roundtrip
-python -B -X utf8 -m tools.n01.pack "$env:PA_SOURCE" "$env:PA_OUT/W4/native.etw" --native-rules --full
+python -B -X utf8 -m tools.n01.pack "$env:PA_SOURCE" "$env:PA_OUT/W4/native.etw" --native-rules --full --formal
 python -B -X utf8 -m tools.n01.scan_routes --package "$env:PA_OUT/W4/native.etw" --sources "$env:PA_OUT/W1/sources.csv" --inputs "$env:INPUT_ROOT"
 ```

@@ -24,6 +24,7 @@ class _Inventory(FullInventory):
     w4_pending_tier: dict | None = None
     physical_count: int = 0
     aunn_keys: tuple = ()
+    frozen_sources: frozenset = frozenset()
 
 
 def _a_tickets(pins, events, gaps):
@@ -55,6 +56,8 @@ def prepare_inventory(root, build, profile, rows, gaps, events, report, links):
     pending, proofs = _a_tickets(pins, events, gaps)
     links = replace(links, tier=dict(links.tier), tier_sources=dict(links.tier_sources))
     base = d.inventory(root, build, profile, rows, pending, events, report, links)
+    if build is None:
+        digests = {s.path: s.digest for s in base.manifest}
     inv = _Inventory(**{f.name: getattr(base, f.name) for f in fields(FullInventory)},
                      physical_count=len(base.units), aunn_keys=tuple(proofs[k][1] for k in sorted(proofs)))
     if proofs:
@@ -68,6 +71,31 @@ def prepare_inventory(root, build, profile, rows, gaps, events, report, links):
             if loc not in pending and inv.source_ranges.setdefault(loc, interval) != interval:
                 raise ValueError('W4/A competing source range')
     _install_c(inv, links)
+    # Retain every original ledger interval in kind 7, even when the historical
+    # package supplied a mapping. One physical interval serves both ledgers.
+    for row in rows:
+        loc = row['source_path'], int(row['first_line'])
+        span = tuple(int(row[k]) for k in ('last_line', 'source_byte_start', 'source_byte_end'))
+        if inv.source_ranges.setdefault(loc, span) != span:
+            raise ValueError('W4: competing W1 range: ' + row['function_id'])
+    for row in events:
+        path, first, last = row['路径相对4.981'], int(row['首行']), int(row['末行'])
+        if (path, first) not in inv.source_ranges:
+            source = c.Original((root / path).read_bytes())
+            if source.sha != digests.get(path) or not 1 <= first <= last < len(source.offsets):
+                raise ValueError('W4: missing event source: ' + path)
+            inv.source_ranges[path, first] = (last, source.offsets[first-1], source.offsets[last])
+        if inv.source_ranges[path, first][0] != last:
+            raise ValueError('W4: competing event range: ' + path)
+
+    # A frozen special is an archive obligation, never a public entry. Require
+    # the existing source/owner proof AND the pinned denial site. A W1 ticket
+    # at the same coordinate is still outstanding in its own right.
+    denied = {loc for targets in inv.frozen_targets.values() for _, loc in targets}
+    inv.frozen_sources = frozenset(loc for loc in denied if loc in pending and all(
+        fid.startswith('D6:') and tier == 'Tier 2' for _, fid, tier in pending[loc]))
+    for loc in inv.frozen_sources:
+        inv.events.pop(loc, None)
     gaps.clear()
     gaps.update(pending)
     return inv
@@ -250,16 +278,7 @@ def encode_layout(programs, provenance, *, routes, inventory, metrics, **kwargs)
     if isinstance(inventory, _Inventory) and metrics['titleBound']:
         routes = list(routes)
         inventory, programs, provenance, extra, delta = _frame_layout(inventory, programs, provenance, routes)
-        pending = set(inventory.events.values()) - {key for key, _ in routes}
-        rb = len(pending) * wire.ROUTE.size
-        symbols = {(role, text) for d_, _, a, cat, e, v in pending
-                   for role, text in enumerate((d_, a, cat, e, v), 1) if text}
-        pages = wire._pages(wire.pack('<IBI', i, role, len(b)) + b
-                            for i, (role, text) in enumerate(sorted(symbols), 1) for b in (text.encode(),))
-        budget = rb + ((rb + wire.MAX_BLOCK-1)//wire.MAX_BLOCK)*(wire.BLOCK.size + wire.ROUTE.size)
-        budget += sum(len(wire._records(p)) + wire.BLOCK.size + wire.CATALOG.size for p in pages)
-        metrics.update(routedEvents=metrics['routedEvents']+delta, w4FrameShims=extra, pendingRouteKeys=len(pending),
-                       pendingRouteRecordsBytes=rb, pendingRouteRawBudget=budget)
+        metrics.update(routedEvents=metrics['routedEvents']+delta, w4FrameShims=extra)
     return wire.encode_programs(programs, provenance, routes=routes, inventory=inventory, metrics=metrics, **kwargs)
 
 
@@ -268,24 +287,61 @@ def _install_file(src, dest):
     (os.rename if os.name == 'nt' else os.link)(src, dest)
 
 
-def publish(root, output, data):
-    """Call after package/source verification. Sidecar first, primary is the no-clobber commit marker."""
-    from .character_art import publish_f002
-    with TemporaryDirectory(dir=output.parent) as tmp:
-        main = Path(tmp) / output.name
+def publish(root, output, data, *, finalize=None, formal=False):
+    """Install a verified version directory atomically, or a no-clobber isolated pair."""
+    from .character_art import publish_f002, validate_f002
+
+    parent = output.parent.parent if formal else output.parent
+    if formal and (finalize is None or output.name != 'native.etw' or os.path.lexists(output.parent)):
+        raise ValueError('W4: formal output must be a new version directory')
+    with TemporaryDirectory(prefix='.w3-', dir=parent) as tmp:
+        stage = Path(tmp) / 'candidate'
+        stage.mkdir()
+        main = stage / output.name
         with main.open('xb') as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
         if main.read_bytes() != data:
             raise ValueError('W4: staged primary changed')
-        side = publish_f002(root, main, sha256(data).hexdigest())
-        dest = output.with_name(side.name)
-        identity = side.stat()
-        _install_file(side, dest)
+        pin = sha256(data).hexdigest()
+        side = publish_f002(root, main, pin)
+        validate_f002(side, pin)
+        report = finalize(main) if finalize else None
+        if formal:
+            for path in stage.rglob('*'):
+                if path.is_file():
+                    with path.open('r+b') as stream:
+                        os.fsync(stream.fileno())
+            if os.path.lexists(output.parent):
+                raise FileExistsError(output.parent)
+            stage.rename(output.parent)
+            return
+        # Never replace a sibling in a shared diagnostic output directory.
+        # Install the receipt last, after every file it accounts for.
+        installed = []
+        created = None
         try:
-            _install_file(main, output)
+            assets = [side]
+            if report is not None:
+                assets.append(stage / 'native.identity')
+                text = stage / 'text'
+                if text.is_dir() and any(text.iterdir()):
+                    folder = output.parent / 'text'
+                    folder.mkdir()
+                    created = folder
+                    assets.extend(sorted(text.iterdir()))
+            assets.append(main)
+            if report is not None:
+                assets.append(report)
+            for src in assets:
+                identity, dest = src.stat(), output.parent / src.relative_to(stage)
+                _install_file(src, dest)
+                installed.append((identity, dest))
         except BaseException:
-            if dest.exists() and os.path.samestat(identity, dest.stat()):
-                dest.unlink()
+            for identity, dest in reversed(installed):
+                if dest.exists() and os.path.samestat(identity, dest.stat()):
+                    dest.unlink()
+            if created and not any(created.iterdir()):
+                created.rmdir()
             raise

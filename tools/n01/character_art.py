@@ -8,13 +8,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+import io
 import os
+import stat
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 from pathlib import Path
 import re
 import struct
 import zlib
 
 from .trace_sources import SOURCE_DEFAULT
+from .publication import require
 
 BADAPPLE_FRAMES = 6572
 F002_PAGES = 174
@@ -94,6 +98,71 @@ def publish_f002(source_root: Path, package_path: Path, package_sha256: str) -> 
     finally:
         temp.unlink(missing_ok=True)
     return target
+
+
+def frame_names():
+    return [f"bad_apple{i}.txt" for i in range(1, BADAPPLE_FRAMES + 1)]
+
+
+def check_frame(data, name):
+    # Same ASCII grid and optional final newline as BadAppleSource.ReadFrame.
+    require(re.fullmatch(rb"(?:[ -~]{150}\r?\n){44}[ -~]{150}(?:\r?\n)?", data),
+            f"invalid Bad Apple frame: {name}")
+
+
+def frame_payload(source):
+    """Produce identical ZIP bytes for read-only sizing and for the staged RC."""
+    from . import launch
+    if source is None or not os.path.lexists(source / "bad"):
+        return b""
+    folder = source / "bad"
+    names = frame_names()
+    require(stat.S_ISDIR(launch._local(folder).stat().st_mode) and {p.name for p in folder.iterdir()} == set(names),
+            f"Bad Apple requires exactly {len(names)} numbered frames")
+    buf = io.BytesIO()
+    with ZipFile(buf, "w") as archive:
+        for name in names:
+            path = folder / name
+            info = launch._local(path).stat()
+            require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 45 * 152, f"Bad Apple size: {name}")
+            data = path.read_bytes()
+            check_frame(data, name)
+            entry = ZipInfo("bad/" + name)  # Fixed ZIP epoch, no local mtimes or absolute paths.
+            entry.create_system = 3
+            entry.external_attr = 0o100444 << 16
+            archive.writestr(entry, data, compress_type=ZIP_DEFLATED, compresslevel=6)
+    return buf.getvalue()
+
+
+def validate_frames(path):
+    with ZipFile(path) as archive:
+        require(archive.namelist() == ["bad/" + n for n in frame_names()], "incomplete Bad Apple index")
+        for item in archive.infolist():
+            require(item.compress_type == ZIP_DEFLATED and 0 < item.file_size <= 45 * 152
+                    and not stat.S_ISLNK(item.external_attr >> 16), "invalid Bad Apple record")
+            check_frame(archive.read(item), item.filename)
+
+
+def validate_f002(path, pin):
+    """Match F002Archive's pinned table and verify each bounded zlib stream."""
+    with path.open("rb") as stream:
+        require(stream.read(8) == b"F002AA01" and stream.read(32).hex() == pin, "F002 package mismatch")
+        table = stream.read(F002_PAGES * _F002_ROW.size)
+        require(sha256(table).hexdigest() == _F002_INDEX, "F002 index mismatch")
+        for i, row in enumerate(_F002_ROW.iter_unpack(table), 1):
+            length = stream.read(4)
+            n = int.from_bytes(length, "little")
+            require(len(length) == 4 and 0 < n <= _MAX_PAGE + 64, f"F002 page boundary {i}")
+            record = stream.read(n)
+            reader = zlib.decompressobj()
+            try:
+                raw = reader.decompress(record, _MAX_PAGE + 1)
+                raw.decode("utf-8")
+            except (zlib.error, UnicodeError) as exc:
+                raise ValueError(f"F002 corrupt page {i}") from exc
+            require(len(record) == n and reader.eof and not reader.unused_data and len(raw) == row[4]
+                    and sha256(raw).digest() == row[5], f"F002 corrupt page {i}")
+        require(not stream.read(1), "F002 trailing bytes")
 
 
 def _record(raw: bytes) -> bytes:

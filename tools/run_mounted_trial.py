@@ -134,7 +134,7 @@ def mounted_presentation(content: Path, preflight: bool, *, binary=False, media:
     return options
 
 
-def register_candidate(bundle: Path, game: Path, pack: Path) -> dict:
+def register_candidate(bundle: Path, game: Path, pack: Path, *, publication=None) -> dict:
     """Stage data only, into a fresh mount. Never replace an existing release or engine."""
     import tempfile
     from tools.n01 import launch
@@ -151,6 +151,19 @@ def register_candidate(bundle: Path, game: Path, pack: Path) -> dict:
         (stage / 'n01').mkdir(parents=True)
         (stage / 'n01/native.etw').write_bytes(raw)
         (stage / 'n01/native.identity').write_text(launch._wire(identity), encoding='ascii')
+        if publication is not None:
+            from tools.n01 import publication as gate
+            import shutil
+            paths = gate.sidecar_files(pack)
+            gate.require(set(paths) == set(publication['sidecars']), 'W3 sidecar list changed')
+            for name in paths:
+                if name == 'native.identity':
+                    continue
+                target = stage / 'n01' / name
+                target.parent.mkdir(exist_ok=True)
+                shutil.copyfile(launch._local(paths[name]), target)
+                target.chmod(0o444)
+            gate.check_files(stage / 'n01/native.etw', publication, identity)
         for name, data in tables.items():
             target = stage / 'tables/CSV' / name
             target.parent.mkdir(parents=True, exist_ok=True)
