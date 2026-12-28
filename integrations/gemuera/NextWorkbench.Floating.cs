@@ -24,7 +24,9 @@ public partial class NextWorkbench
         _artPanel.SetLayout(_preferences.Current.ArtLayout);
         _artPanel.LayoutChanged += StoreArtLayout;
         _artPanel.Dismiss.Pressed += FloatingClosed;
-        RenderingServer.FramePreDraw += PlaceFloatingWindows;
+        // Headless hosts have no draw callback. Use exactly one layout clock.
+        if (DisplayServer.GetName() == "headless") GetTree().ProcessFrame += PlaceFloatingWindows;
+        else RenderingServer.FramePreDraw += PlaceFloatingWindows;
     }
 
     private void StoreArtLayout(WindowMediaLayout layout) =>
@@ -34,7 +36,8 @@ public partial class NextWorkbench
     {
         _artPopup.Dispose();
         if (_artPanel == null) return;
-        RenderingServer.FramePreDraw -= PlaceFloatingWindows;
+        if (DisplayServer.GetName() == "headless") GetTree().ProcessFrame -= PlaceFloatingWindows;
+        else RenderingServer.FramePreDraw -= PlaceFloatingWindows;
         _artPanel.LayoutChanged -= StoreArtLayout;
         _artPanel.Dismiss.Pressed -= FloatingClosed;
         if (_dismissPage != null) _artPanel.Dismiss.Pressed -= _dismissPage;
@@ -62,7 +65,7 @@ public partial class NextWorkbench
         _artPanel.SetPresented(_artPopup.IsVisible && FloatingAllowed);
     }
 
-    // FramePreDraw also covers the final deferred Container sort on a resize.
+    // The visible window uses the final deferred Container sort on a resize.
     private void PlaceFloatingWindows()
     {
         if (_artPanel == null || _mediaWindow == null || !_artPopup.IsVisible && !_mediaWindow.NeedsSpace) return;

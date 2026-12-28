@@ -96,18 +96,7 @@ public partial class NextWorkbench
             recovery.AddChild(dialog);
             dialog.DirSelected += candidate =>
             {
-                if (_startupRecovery != recovery) return;
-                if (!TryConfigureGameDirectory(candidate, out _))
-                {
-                    detail.Text = "这个目录也未通过原生验证。请选择实际的游戏根目录，而不是其中的 ERB 或 CSV 子目录。";
-                    return;
-                }
-                _startupRecovery = null;
-                _startupPicker = null;
-                recovery.Hide();
-                recovery.QueueFree();
-                BeginClip(_gameRoot);
-                _ = PrepareWorkbenchAsync(_gameRoot, true);
+                if (_startupRecovery == recovery) _ = PrepareWorkbenchAsync(candidate, true, detail);
             };
             pick = new Button { Name = "StartupChooseGame", Text = "选择游戏目录…" };
             pick.Pressed += () => dialog.PopupCenteredRatio(.72f);

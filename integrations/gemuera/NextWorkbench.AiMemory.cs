@@ -159,11 +159,19 @@ public partial class NextWorkbench
         private void ObserveAiMemory(NativeFrame frame)
         {
             if (_recallBranch == RecallBranch(frame)) return;
+            bool retirePreview = _recallBranch != default && _preview != null;
             RevokeRecall();
             _recallBranch = RecallBranch(frame);
             ForgetSession();
             _attachedRecall = null;
-            RefreshAiConnectionPage();
+            // A preview captures its original speaker and branch. Invalidate
+            // the whole child panel without discarding the author's document.
+            if (retirePreview)
+            {
+                DismissAiPreview();
+                _owner._overlays.Closed(UiLayer.Search);
+            }
+            else RefreshAiConnectionPage();
         }
 
         private string? MemoryActor(NativeFrame? frame)

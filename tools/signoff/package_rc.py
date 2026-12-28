@@ -53,10 +53,11 @@ TARGETS = {ENGINE: "win-x64", LINUX_ENGINES[0]: "linux-x64", LINUX_ENGINES[1]: "
 YUAN = "host/Next/media/yuan/yuan-zh.int8.onnx"
 REQUIRED = ("host/project.godot", "host/main.tscn", "host/Next/NextWorkbench.tscn", HOST,
             HOST[:-4] + ".deps.json", HOST[:-4] + ".runtimeconfig.json")
+# The pinned overlay disables editor plug-ins. Its global script class cache
+# contains only gdUnit4 classes and would point to the omitted test add-on.
 HOST_ITEMS = ("project.godot", "main.tscn", "first_window.tscn", "main.jpg", "main.jpg.import",
-              "config.toml", "config.toml.import", "Scripts", "assets", "src", "addons", "Next",
-              ".next-overlay.json", ".godot/imported", ".godot/uid_cache.bin",
-              ".godot/global_script_class_cache.cfg", ".godot/mono/temp/bin/Debug")
+              "config.toml", "config.toml.import", "Scripts", "assets", "src", "Next",
+              ".next-overlay.json", ".godot/imported", ".godot/uid_cache.bin", ".godot/mono/temp/bin/Debug")
 SKIP = {".git", ".svn", ".pytest_cache", "__pycache__", ".cache", "obj", "logs", "tmp", "sav",
         "n01-saves", "n01-checkpoints", "editor_data", "fixture", "fixtures", "thumbs.db", ".ds_store"}
 SUFFIXES = (".tmp", ".temp", ".bak", ".old", ".orig", ".log", ".lock", ".part", ".pdb", ".als",

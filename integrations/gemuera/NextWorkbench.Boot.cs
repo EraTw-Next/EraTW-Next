@@ -122,16 +122,26 @@ public partial class NextWorkbench
         return true;
     }
 
-    private async Task PrepareWorkbenchAsync(string path, bool explicitRoot)
+    private async Task PrepareWorkbenchAsync(string path, bool explicitRoot, Label? retry = null)
     {
         try
         {
-            if (!await LoadingStep("正在准备游戏目录") || !await LoadingStep("正在检查启动配置")) return;
+            if (_closing) return;
+            if (retry == null && (!await LoadingStep("正在准备游戏目录") || !await LoadingStep("正在检查启动配置"))) return;
             if (Loader.BinarySelected && !await OpenPackageAsync(path)) return;
             if (!TryConfigureGameDirectory(path, out var reason))
             {
-                ShowStartupRecovery(reason);
+                if (retry == null) ShowStartupRecovery(reason);
+                else retry.Text = "这个目录也未通过原生验证。请选择实际的游戏根目录，而不是其中的 ERB 或 CSV 子目录。";
                 return;
+            }
+            if (_startupRecovery is { } recovery)
+            {
+                _startupRecovery = null;
+                _startupPicker = null;
+                recovery.Hide();
+                recovery.QueueFree();
+                BeginClip(_gameRoot);
             }
             if (await LoadingStep("正在准备舞台")) await StartWorkbenchAsync(explicitRoot);
         }

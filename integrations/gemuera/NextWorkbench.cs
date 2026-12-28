@@ -429,7 +429,6 @@ public partial class NextWorkbench : Control
             if (worked && DrawerOpen) _drawer.SetAuthorAvailable(AuthoringAvailable);
             ObserveSceneMedia();
             RenderTimedInputNotice();
-            PlaceFloatingWindows();
             double elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             // A short frame can still bind late if the journal was already behind.
             // A missing clock sample is not an expiry or a renewed input interval.
