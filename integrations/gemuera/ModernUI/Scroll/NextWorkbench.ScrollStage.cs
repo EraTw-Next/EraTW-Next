@@ -323,10 +323,12 @@ public partial class NextWorkbench
                 frame.RequestId > priorQuestion.RequestId && frame.Revision > priorQuestion.Revision &&
                 ReferenceEquals(_owner._choiceBinding, priorQuestion) && _owner._hotkeys.Digits.Length > 0 &&
                 !_owner.PresentationOwnsInput && !_owner._privacy && IsVisibleInTree();
-            bool readingAnswer = repeatPrompt && !resumeDigits && _confirmBody.HasFocus() &&
-                !_owner.PresentationOwnsInput && !_owner._privacy && !_veil.Visible && !OutsideDialog;
-            var previousBody = readingAnswer ? _confirmBody : null;
-            var previousText = readingAnswer ? _answerBody : null;
+            // A wheel over the prompt moves the reader without moving keyboard focus.
+            bool keepReading = repeatPrompt && !resumeDigits && !_owner.PresentationOwnsInput &&
+                !_owner._privacy && !_veil.Visible && !OutsideDialog;
+            var previousBody = keepReading ? _confirmBody : null;
+            bool readingAnswer = previousBody?.HasFocus() == true;
+            var previousText = keepReading ? _answerBody : null;
             var previousPreview = previousBody?.Text;
             var previousOffset = previousBody?.GetVScrollBar().Value ?? 0;
             int revealed = _revealedAnswer;
@@ -415,22 +417,31 @@ public partial class NextWorkbench
             {
                 if (previousStart > 0 && previousStart < frame.Choices.Length)
                     LayoutAnswers(previousStart / _answerCapacity * _answerCapacity);
-                StyleActionButtons(_rows.Concat(_confirmButtons));
-                if (readingAnswer && _confirmBody == previousBody && previousText == _answerBody &&
+                StyleActionButtons(_rows.Concat(_confirmButtons.Where(key => !UsesHudStyle(key))));
+                TintModernHud(timedRefresh: true);
+                if (_confirmBody == previousBody && previousText == _answerBody &&
                     _confirmBody.IsVisibleInTree() && !_owner.PresentationOwnsInput &&
                     !_veil.Visible && !_intent.Visible && !_notice.Visible && !OutsideDialog)
                 {
-                    // A redisplay can re-create every answer while the player
-                    // is reading an expanded caption. Never restore a press.
-                    _revealedAnswer = revealed;
-                    if (_confirmBody.Text != previousPreview)
+                    // Restore focus before the offset. Focusing an abbreviated
+                    // answer may reveal its full caption at the top of the paper.
+                    bool onAnswer = (uint)focusedAnswer < (uint)_answerKeys.Count && !_answerKeys[focusedAnswer].Disabled;
+                    if (onAnswer) _answerKeys[focusedAnswer].GrabFocus();
+                    else if (readingAnswer)
                     {
-                        _confirmBody.Text = previousPreview!;
-                        _confirmBody.ScrollToParagraph(0);
+                        // A caption is a preview inside the existing scroll port.
+                        // Fitting the whole sheet to it changes the scroll range.
+                        _revealedAnswer = revealed;
+                        if (_confirmBody.Text != previousPreview)
+                        {
+                            _confirmBody.Text = previousPreview!;
+                            _confirmBody.ScrollToParagraph(0);
+                        }
+                        _confirmBody.GrabFocus();
                     }
-                    _confirmBody.GrabFocus();
-                    _confirmBody.GetVScrollBar().Value = previousOffset;
-                    return;
+                    if (_confirmBody.Text == previousPreview)
+                        _confirmBody.GetVScrollBar().Value = previousOffset;
+                    if (readingAnswer || onAnswer) return;
                 }
                 // Only carry the typed value. Button presses belong to the retired wait.
                 if (resumeDigits && _owner._hotkeys.Digits.Length > 0 && !_owner.PresentationOwnsInput &&
@@ -459,10 +470,16 @@ public partial class NextWorkbench
             }
         }
 
-        private static void ClearButtons(List<Button> group)
+        private static void ClearButtons(List<Button> group, int start = 0)
         {
-            foreach (var b in group) { b.Disabled = true; b.Hide(); b.QueueFree(); }
-            group.Clear();
+            for (int i = start; i < group.Count; i++)
+            {
+                var b = group[i];
+                b.Disabled = true;
+                b.Hide();
+                b.QueueFree();
+            }
+            group.RemoveRange(start, group.Count - start);
         }
 
         private void StyleActionButtons(System.Collections.Generic.IEnumerable<Button> buttons, bool timedRows = false)
@@ -573,9 +590,10 @@ public partial class NextWorkbench
                 label.AddThemeColorOverride("font_outline_color", Colors.Black);
                 label.AddThemeConstantOverride("outline_size", 4);
             }
-            if (_question is { } ask && _owner.ScrollReady() &&
-                _answerKeys[0].GetThemeFontSize("font_size") != Math.Clamp(_type - 4, 19, 32))
-                BindConfirmation(ask, _questionText);
+            // Layout is presentational. An open settings drawer blocks
+            // submissions, but it must not block reflow of the current question.
+            if (_question is { } ask && _confirmBody.GetThemeFontSize("normal_font_size") != PromptFont)
+                SizeQuestion(ask, resizing: true);
             timing?.Part("labels");
             // TintModernHud supplies the full style for ordinary answers.
             StyleActionButtons(_buttons.Concat(_rows).Concat(_items).Concat(_directoryItems)
@@ -614,9 +632,9 @@ public partial class NextWorkbench
                 body.AddThemeColorOverride("default_color", p.Ink);
             timing?.Part("font");
             _owner.StyleScrollPassage(Passage);
-            _noticeBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
-            _systemBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
-            _rolePromptBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
+            _noticeBody.AddThemeFontSizeOverride("normal_font_size", PromptFont);
+            if (_question == null || _interactionPrompt.Visible)
+                _systemBody.AddThemeFontSizeOverride("normal_font_size", PromptFont);
             timing?.Part("passage");
             TintProfile();
             StyleGallery();
