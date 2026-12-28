@@ -649,10 +649,15 @@ public partial class NextWorkbench : Control
     private void RenderChoices()
     {
         var frame = _shown;
+        int count = frame?.Choices.Length ?? 0;
+        // The transcript's echo filter still reads this flag. Once ScrollView
+        // owns a live wait, only its own controls need captions and geometry.
+        _choiceScroll.Visible = count > 0;
+        if (_scroll != null && !_modern.Visible && frame is { Ended: false, Error: null }) return;
+
         bool canChoose = !MediaPanelOpen && !EditingPalette && !ReadingHistory && !Exploring && !_transitioning && !_closing &&
             _presentationFailure is null && frame is { Ended: false, RequestId: >= 0 } &&
             _submittedRevision != frame.Revision;
-        int count = frame?.Choices.Length ?? 0;
         var switchContext = frame is null ? default : ScrollView.ReadChoiceSwitchContext(frame);
         // A redraw of the same decision may revise the number of visible choices.
         _choiceOffset = Math.Min(_choiceOffset, Math.Max(0, (count - 1) / ChoicePageSize * ChoicePageSize));
@@ -686,14 +691,10 @@ public partial class NextWorkbench : Control
             }
             UiButtons.Availability(button, canChoose, title + "   ·   " + choice.Value, "当前选择已锁定，请等待交互就绪");
         }
-        // The native pane already presents this decision. Keep its companion
-        // prose and guidance, not a second disabled copy of its action controls.
-        bool showChoices = count > 0;
-        _choiceScroll.Visible = showChoices;
         ReflowCompactStage();
-        _actionHeading.Visible = showChoices;
+        _actionHeading.Visible = count > 0;
         UpdateChoiceReadHint();
-        _pager.Visible = showChoices && count > ChoicePageSize;
+        _pager.Visible = count > ChoicePageSize;
         _previousChoices.Disabled = !canChoose || _choiceOffset == 0;
         _nextChoices.Disabled = !canChoose || _choiceOffset + ChoicePageSize >= count;
         _page.Text = count == 0 ? "" :

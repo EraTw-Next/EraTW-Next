@@ -99,8 +99,6 @@ public partial class NextWorkbench
             _settingTabs[_settingIndex].GrabFocus();
             if (_settingIndex == 4) RefreshAiConnectionPage();
             if (_settingIndex == 5) { RefreshAiPlanPage(); RefreshAiMemoryPage(); }
-            foreach (var key in _buttons)
-                if (key.IsVisibleInTree() && _settings.IsAncestorOf(key)) StyleActionButton(key);
             RefreshSettingsLabels();
         }
 
@@ -245,6 +243,10 @@ public partial class NextWorkbench
         {
             if (!_quickSettings.IsVisibleInTree() && !_settings.IsVisibleInTree()) return;
             var p = CurrentLook;
+            var panel = _quickSettings.Visible ? _quickSettings : _settings;
+            foreach (var key in _buttons)
+                if (key.IsVisibleInTree() && panel.IsAncestorOf(key)) StyleActionButton(key);
+            if (_aiUrl.IsVisibleInTree()) StyleInputs(p, _aiUrl, _aiModel, _aiSecret, _aiLimit);
             void Setting(Button key, string label, bool on)
             {
                 key.Text = key.AccessibilityName = label + " · " + SwitchState(on);

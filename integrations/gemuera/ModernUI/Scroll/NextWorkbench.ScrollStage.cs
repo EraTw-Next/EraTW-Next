@@ -517,6 +517,29 @@ public partial class NextWorkbench
                 p.ChromeInner, p.ChromeShadow, _locale, token.CutProfile, token.Pattern, token.Radius);
         }
 
+        private void StyleInputs(Palette p, params LineEdit[] inputs)
+        {
+            int radius = BetaThemes[_themeIndex].Radius;
+            var normal = Box(p.InputBg, p.ChromeShadow, 1, radius, 12);
+            normal.BorderWidthTop = 2;
+            var focus = Box(p.InputBg, p.FocusBorder, 1, radius, 12);
+            foreach (var input in inputs)
+            {
+                input.BeginBulkThemeOverride();
+                try
+                {
+                    input.AddThemeStyleboxOverride("normal", normal);
+                    input.AddThemeStyleboxOverride("read_only", normal);
+                    input.AddThemeStyleboxOverride("focus", focus);
+                    input.AddThemeColorOverride("font_color", p.Ink);
+                    input.AddThemeColorOverride("font_uneditable_color", p.Muted);
+                    input.AddThemeColorOverride("font_placeholder_color", p.InputPlaceholder);
+                    input.AddThemeColorOverride("caret_color", p.Ink);
+                }
+                finally { input.EndBulkThemeOverride(); }
+            }
+        }
+
         private void Refresh(ProjectionTrace? timing = null)
         {
             var p = CurrentLook;
@@ -589,7 +612,7 @@ public partial class NextWorkbench
                 SizeQuestion(ask, resizing: true);
             timing?.Part("labels");
             foreach (var key in _buttons)
-                if (key.IsVisibleInTree() || !_settings.IsAncestorOf(key)) StyleActionButton(key);
+                if (!_settings.IsAncestorOf(key) && !_quickSettings.IsAncestorOf(key)) StyleActionButton(key);
             foreach (var key in _items) StyleActionButton(key);
             timing?.Part("buttons");
             // These controls sit over illustrated scenery rather than on a panel.
@@ -600,19 +623,7 @@ public partial class NextWorkbench
                     current ? p.AccentBar : p.ChromeBorder, current ? p.ActiveText : p.Ink,
                     p.AccentText, 1, token.Radius);
             }
-            foreach (var input in new[] { _answer, DialogueInput, _aiUrl, _aiModel, _aiSecret, _aiLimit })
-            {
-                var inputNormal = Box(p.InputBg, p.InputBorder, 1, token.Radius, 12);
-                inputNormal.BorderWidthTop = 2;
-                inputNormal.BorderColor = p.ChromeShadow;
-                input.AddThemeStyleboxOverride("normal", inputNormal);
-                input.AddThemeStyleboxOverride("read_only", inputNormal);
-                input.AddThemeStyleboxOverride("focus", Box(p.InputBg, p.FocusBorder, 1, token.Radius, 12));
-                input.AddThemeColorOverride("font_color", p.Ink);
-                input.AddThemeColorOverride("font_uneditable_color", p.Muted);
-                input.AddThemeColorOverride("font_placeholder_color", p.InputPlaceholder);
-                input.AddThemeColorOverride("caret_color", p.Ink);
-            }
+            if (_paintedTheme != _themeIndex) StyleInputs(p, _answer, DialogueInput);
             Speaker.AddThemeColorOverride("font_color", p.SpeakerInk);
             timing?.Part("inputs");
             if (_veil.IsVisibleInTree()) RefreshSettingsLabels();
