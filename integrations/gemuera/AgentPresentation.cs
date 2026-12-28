@@ -73,7 +73,8 @@ public partial class NextWorkbench
                     var stream = AgentTracks().FirstOrDefault(t => t.Id == music.Id).Stream;
                     if (stream is null) return new(AgentCode.UnsupportedByHost);
                     StopAgentMusic();
-                    _agentMusic = new AudioStreamPlayer { Stream = stream, VolumeDb = Mathf.LinearToDb(AgentGain()) };
+                    _agentMusic = new AudioStreamPlayer { Stream = stream, Bus = PresentationBuses.Music,
+                        VolumeDb = Mathf.LinearToDb(AgentGain()) };
                     _agentMusicWait = ticket.Observed;
                     AddChild(_agentMusic);
                     _agentMusic.Play();
@@ -94,7 +95,7 @@ public partial class NextWorkbench
 
         private AudioStreamPlayer? _agentMusic, _pausedStageMusic;
         private NativeFrame? _agentMusicWait;
-        private float AgentGain() => _owner._stageMuted || ReadGameMute() != false || AudioServer.GetOutputDevice() == "Dummy"
+        private float AgentGain() => _owner._stageMuted || _owner.ReadGameMute() != false || AudioServer.GetOutputDevice() == "Dummy"
             ? 0 : _owner._stageMix.Gain(StageTrack.Music);
 
         private void TickAgentMusic(NativeFrame? shown, NativeFrame? live)

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Godot;
 using EraTW.Next.GEmuera;
 
@@ -16,14 +17,14 @@ public partial class NextWorkbench
     private const int LargeType = 23;
     private BoxContainer _sceneLayout = null!;
     private Control _artFirstPlane = null!;
-    private bool ArtFirstReading => _fixedCanvasPreview && _surfaceMode == SurfaceMode.Reading;
+    private bool ArtFirstReading => _fixedCanvasPreview;
     private PanelContainer _sceneStage = null!, _readingRail = null!;
     private ColorRect _sceneAccent = null!;
     private Label _stageEyebrow = null!, _timedInputNotice = null!, _readingInputKind = null!;
     private VBoxContainer _readingColumn = null!;
     private Button _liveRoleToggle = null!;
     private bool LiveRolesAvailable => _shown is { Ended: false, Kojo.Status: "observed" };
-    private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
+    private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!;
     private Label _authoredShopNote = null!;
     private (Guid Session, string File, long MenuRequest, long? ReadingRequest)? _authoredShopSource;
     private VBoxContainer _diagnostics = null!;
@@ -36,17 +37,16 @@ public partial class NextWorkbench
     private readonly ChoiceIntent?[] _visibleChoices = new ChoiceIntent?[ChoicePageSize];
     private readonly ChoiceIntent?[] _pressedChoices = new ChoiceIntent?[ChoicePageSize];
     private int _readingType = NormalType;
-    private bool ShortModernReading => _sceneLayout.Vertical &&
-        _surfaceMode == SurfaceMode.Reading && _modern.Size.Y < ShortReadingHeight;
-    private bool StoryPriorityLayout => ShortModernReading && _readingType >= 2 * NormalType;
+    private bool ShortModernReading { get; set; }
+    private bool StoryPriorityLayout { get; set; }
 
     // A shared pixel budget for padding and choices, released one pixel at a time.
     // A binary short/tall switch would steal space back from the passage as the window grows.
-    private int WideReadingTrim => !_sceneLayout.Vertical && _surfaceMode == SurfaceMode.Reading
-        ? Math.Clamp(Mathf.CeilToInt(WideReadingRoomyHeight - _modern.Size.Y), 0, WideReadingMaxTrim) : 0;
+    private int WideReadingTrim => !_sceneLayout.Vertical
+        ? Math.Clamp(Mathf.CeilToInt(WideReadingRoomyHeight - _hostArea.Size.Y), 0, WideReadingMaxTrim) : 0;
     private static int WideRailInsetTrim(int totalTrim) => totalTrim / 4;
 
-    private sealed record ChoiceIntent(NativeFrame Frame, string Value);
+    private sealed record ChoiceIntent(NativeFrame Frame, string Value, PresentedCommand Command, int? SearchIndex = null);
 
     private static bool SameVisibleDecision(NativeFrame? old, NativeFrame next) =>
         old is not null && old.SessionId == next.SessionId &&
@@ -61,30 +61,32 @@ public partial class NextWorkbench
         return box;
     }
 
-    private void BuildSceneToolbar(VBoxContainer layout)
+    private async Task<bool> BuildSceneToolbarAsync(VBoxContainer layout)
     {
-        _readingTheme = CreateReadingTheme();
-        ConfigureReadingFonts();
+        if (!await ConfigureReadingFontsAsync()) return false;
         SetThemeRoles(_readingTheme, CurrentPalette);
         layout.AddThemeConstantOverride("separation", 0);
         _toolbarShell = new PanelContainer { Theme = _readingTheme };
         layout.AddChild(_toolbarShell);
-        var toolbar = _sceneToolbar = new HBoxContainer();
+        // Reserve a 35 px hit row even when context-sensitive tools disappear.
+        // Otherwise a speaker change shifts the native pointer surface mid-wait.
+        var toolbar = _sceneToolbar = new HBoxContainer { CustomMinimumSize = new(0, 35) };
         toolbar.AddThemeConstantOverride("separation", 10);
         _toolbarShell.AddChild(toolbar);
-        // Reuse the previous leading wordmark slot: a second fixed-width
-        // item would push the uninterrupted tools beyond the 640px window.
-        _worldOpen = new Button { Name = "WorldOpen", Text = "探索", Flat = true,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill, Alignment = HorizontalAlignment.Left };
+        BuildModeStrip(toolbar);
+        _worldOpen = new Button { Name = "WorldOpen", Text = "地图" };
         _worldOpen.Pressed += () => GoToWorld(WorldPage.Atlas, true);
         toolbar.AddChild(_worldOpen);
         _timedInputNotice = new Label
         {
             Name = "TimedInputNotice", Text = "限时输入", Visible = false, MouseFilter = MouseFilterEnum.Ignore
         };
-        _timedInputNotice.AddThemeFontSizeOverride("font_size", 14);
-        _frameTextLabels.Add(_timedInputNotice);
-        toolbar.AddChild(_timedInputNotice);
+        MountTimedNotice();
+        _openSettings = new Button { Name = "SettingsOpen", Text = "设置", TooltipText = "声音与显示 · F2" };
+        _openSettings.Pressed += ToggleSettings;
+        toolbar.AddChild(_openSettings);
+        toolbar.MinimumSizeChanged += FitSettingsButton;
+        _toolbarShell.Resized += FitSettingsButton;
         var readingTools = new HBoxContainer { Name = "ReadingTools" };
         readingTools.AddThemeConstantOverride("separation", 6);
         toolbar.AddChild(readingTools);
@@ -92,43 +94,51 @@ public partial class NextWorkbench
         _historyOpen = new Button { Name = "HistoryOpen", Text = "历史" };
         _historyOpen.Pressed += ShowHistory;
         readingTools.AddChild(_historyOpen);
+        if (!await YieldBootFrame(budgeted: true)) return false;
         BuildPaletteDrawer(layout, readingTools);
+        if (!await YieldBootFrame(budgeted: true)) return false;
 
         toolbar.AddChild(new VSeparator { MouseFilter = MouseFilterEnum.Ignore });
         var utilities = new HBoxContainer { Name = "ReadingUtilities" };
         utilities.AddThemeConstantOverride("separation", 6);
         toolbar.AddChild(utilities);
-        _inlineToggle = new Button { Name = "InlineNativeToggle", Text = "返回阅读", Flat = true, Visible = false };
-        _inlineToggle.Pressed += () =>
-        {
-            if (_surfaceMode == SurfaceMode.InlineNative)
-                ToggleInlineNative();
-        };
+        _inlineToggle = new Button { Text = "返回阅读", Flat = true, Visible = false };
         utilities.AddChild(_inlineToggle);
-        var details = new Button { Name = "DiagnosticsToggle", Text = "诊断", Flat = true };
-        details.Pressed += () => _diagnostics.Visible = !_diagnostics.Visible;
-        utilities.AddChild(details);
+        BuildUtilities(utilities);
 
-        _diagnostics = new VBoxContainer { Visible = false, Name = "Diagnostics", Theme = _readingTheme };
-        layout.AddChild(_diagnostics);
+        _diagnostics = new VBoxContainer { Name = "Diagnostics" };
         var row = new HBoxContainer();
-        _diagnostics.AddChild(row);
+        row.AddSpacer(false);
         _state = new Label { Text = "正在载入…", SizeFlagsHorizontal = SizeFlags.ExpandFill,
             AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _frameTextLabels.Add(_state);
-        row.AddChild(_state);
+        _diagnostics.AddChild(_state);
         _stop = new Button { Text = "停止", Disabled = true };
         _restart = new Button { Text = "重新开始", Disabled = true };
-        _stop.Pressed += () => _ = StopAsync();
-        _restart.Pressed += () => _ = RestartAsync();
+        _stop.Pressed += () => ConfirmUi("停止会话？", "当前会话将结束，未保存的进度会丢失。", "停止会话",
+            () => _ = StopAsync());
+        _restart.Pressed += () => ConfirmUi("重新开始？", "将回到标题，未保存的进度会丢失。", "重新开始",
+            () => _ = RestartAsync());
         row.AddChild(_stop);
         row.AddChild(_restart);
         _source = new Label { AutowrapMode = TextServer.AutowrapMode.WordSmart };
         _frameTextLabels.Add(_source);
         _diagnostics.AddChild(_source);
+        _diagnostics.AddChild(row);
+        _diagnosticSheet.BindPanel("运行诊断", "宿主请求与来源 · 会话操作需再次确认", _diagnostics, _stop, _restart);
+        return true;
     }
 
-    private void BuildReadingScene(Control area)
+    private void FitSettingsButton()
+    {
+        if (!IsInsideTree()) return;
+        float needed = _toolbarShell.GetCombinedMinimumSize().X;
+        if (!_openSettings.Visible)
+            needed += _openSettings.GetCombinedMinimumSize().X + _sceneToolbar.GetThemeConstant("separation");
+        _openSettings.Visible = GetViewportRect().Size.X >= needed;
+    }
+
+    private async Task<bool> BuildReadingSceneAsync(Control area)
     {
         _modern = new PanelContainer { Theme = _readingTheme };
         _modern.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
@@ -183,11 +193,7 @@ public partial class NextWorkbench
             ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             MouseFilter = MouseFilterEnum.Ignore };
         _frameTextLabels.Add(_stageTitle);
-        _stageTitle.AddThemeFontOverride("font", new SystemFont
-        {
-            FontNames = ["Noto Serif CJK SC", "Songti SC", "SimSun", "serif"],
-            AllowSystemFallback = true
-        });
+        _stageTitle.AddThemeFontOverride("font", _serifTypeface.Font);
         masthead.AddChild(_stageTitle);
         _stageStatus = new PanelContainer
         {
@@ -218,12 +224,14 @@ public partial class NextWorkbench
         column.AddThemeConstantOverride("separation", 8);
         _readingRail.AddChild(column);
         BuildInlinePlaceStrip(column);
+        column.AddChild(new Control { Name = "MediaBay", MouseFilter = MouseFilterEnum.Ignore, Visible = false });
         var title = _storyHeading = new Label { Name = "StoryHeading", Text = "叙事记录" };
         title.AddThemeFontSizeOverride("font_size", 14);
         _railAccentLabels.Add(title);
         var heading = new HBoxContainer();
         title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        title.ClipText = true;
+        title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         heading.AddChild(title);
         _liveRoleToggle = new Button
         {
@@ -258,20 +266,20 @@ public partial class NextWorkbench
         };
         BuildDialoguePaper(column);
         BuildOfflineReview(heading, column);
+        if (!await YieldBootFrame(budgeted: true, probe: "passage")) return false;
+        // Keep the reading surface and its anchor independent of badge width.
+        // Reserve the heading's height even while following the latest output.
+        heading.AddChild(_tail = new TranscriptFollower { Passage = _transcript });
+        heading.CustomMinimumSize = new Vector2(0, _tail.GetCombinedMinimumSize().Y);
         _transcript.AccessibilityName = "叙事记录";
         _transcript.FocusEntered += UpdateStoryKeyCue;
         _transcript.FocusExited += () => SetStoryKeyCue(false);
         _transcript.GetVScrollBar().Changed += UpdateStoryKeyCue;
 
-        _inlineNativeNotice = new Label
-        {
-            Name = "InlineNativeNotice", Visible = false, AutowrapMode = TextServer.AutowrapMode.WordSmart,
-            Text = "原生交互 · 请在场景区操作。右侧保留正文，行动按钮暂不接收输入。"
-        };
-        _railAccentLabels.Add(_inlineNativeNotice);
-        column.AddChild(_inlineNativeNotice);
-
-        _actionHeading = new Label { Text = "当前行动", FocusMode = FocusModeEnum.All };
+        // Keep the baseline stable when a pointer cancels a digit preview:
+        // the fallback font for ↵ can otherwise change the row by one pixel.
+        _actionHeading = new Label { Text = "当前行动", FocusMode = FocusModeEnum.All,
+            CustomMinimumSize = new(0, 22), VerticalAlignment = VerticalAlignment.Center };
         _railAccentLabels.Add(_actionHeading);
         _actionHeading.AddThemeFontSizeOverride("font_size", 14);
         column.AddChild(_actionHeading);
@@ -281,14 +289,17 @@ public partial class NextWorkbench
             FollowFocus = true
         };
         column.AddChild(_choiceScroll);
-        _choiceScroll.Resized += UpdateChoiceReadHint;
-        _choices = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _choices.AddThemeConstantOverride("separation", 4);
+        _choiceScroll.Resized += OnChoiceListResized;
+        _choices = new GridContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _choices.AddThemeConstantOverride("h_separation", 8);
+        _choices.AddThemeConstantOverride("v_separation", 4);
         _choiceScroll.AddChild(_choices);
+        _choices.Resized += OnChoiceListResized;
         for (int i = 0; i < _choiceButtons.Length; i++)
         {
             int slot = i;
-            var button = new Button { Visible = false, ClipContents = true };
+            var button = new Button { Name = "Action" + i, Visible = false, ClipContents = true,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill };
             _choiceButtons[i] = button;
             _choices.AddChild(button);
             var caption = new Label { MouseFilter = MouseFilterEnum.Ignore,
@@ -297,12 +308,19 @@ public partial class NextWorkbench
             button.AddChild(caption);
             caption.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             caption.OffsetLeft = 14; caption.OffsetRight = -14;
-            button.Resized += () => { MeasureChoice(slot); UpdateChoiceReadHint(); };
+            caption.MinimumSizeChanged += () => MeasureChoice(slot);
+            button.Resized += UpdateChoiceReadHint;
             button.FocusEntered += UpdateChoiceReadHint;
-            button.FocusExited += () => Callable.From(UpdateChoiceReadHint).CallDeferred();
+            button.FocusEntered += () => ScheduleChoiceReveal();
+            button.FocusExited += () =>
+            {
+                _pressedChoices[slot] = null;
+                Callable.From(UpdateChoiceReadHint).CallDeferred();
+            };
             button.GuiInput += input => ScrollFocusedChoice(button, input);
-            button.ButtonDown += () => _pressedChoices[slot] = _visibleChoices[slot];
+            button.ButtonDown += () => _pressedChoices[slot] = ChoiceInView(button) ? _visibleChoices[slot] : null;
             button.Pressed += () => ActivateChoice(slot);
+            button.ButtonUp += () => _pressedChoices[slot] = null;
         }
         _pager = new HBoxContainer();
         column.AddChild(_pager);
@@ -312,7 +330,7 @@ public partial class NextWorkbench
         _pager.AddChild(_previousChoices); _pager.AddChild(_page); _pager.AddChild(_nextChoices);
         _previousChoices.Pressed += () => PageChoices(backwards: true);
         _nextChoices.Pressed += () => PageChoices(backwards: false);
-        var entry = new HBoxContainer();
+        var entry = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
         column.AddChild(entry);
         _readingInputKind = new Label
         {
@@ -322,18 +340,22 @@ public partial class NextWorkbench
         _railAccentLabels.Add(_readingInputKind);
         entry.AddChild(_readingInputKind);
         _input = new LineEdit { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _send = new Button { Text = "提交", Disabled = true };
+        _send = new Button { Name = "SubmitAction", Text = "提交", Disabled = true,
+            CustomMinimumSize = new(92,0) };
         _send.Pressed += SendText;
         _input.TextSubmitted += _ => SendText();
         entry.AddChild(_input); entry.AddChild(_send);
         BuildArtFirstTrim();
-        SetReadingType(NormalType);
-        _modern.Resized += ReflowReadingScene;
+        area.Resized += ReflowReadingScene;
+        column.MinimumSizeChanged += ReflowCompactStage;
         _readingRail.Resized += PaintReadingRail;
         ReflowReadingScene();
-        ApplyPalette();
+        // The toolbar already installed the shared theme. BuildReadingSize
+        // applies the saved size once, including any edits during startup.
+        PaintReadingSurfaces();
         RenderChoices();
         RenderInput();
+        return true;
     }
 
     private void SyncLiveRoleToggle()
@@ -341,8 +363,7 @@ public partial class NextWorkbench
         bool available = LiveRolesAvailable;
         if (!available && _liveRoleToggle.HasFocus())
         {
-            if (_native.IsVisibleInTree() && !_native.InputSuspended) _native.GrabFocus();
-            else _transcript.GrabFocus();
+            _transcript.GrabFocus();
         }
         _liveRoleToggle.Visible = available;
         _liveRoleToggle.SetPressedNoSignal(available && _showLiveRoles);
@@ -434,27 +455,91 @@ public partial class NextWorkbench
     private void ReflowReadingScene()
     {
         PlaceReadingSurfaces();
-        _inlineToggle.Visible = _surfaceMode == SurfaceMode.InlineNative;
-        bool narrow = _modern.Size.X < CompactWidth;
+
+        FitSettingsButton();
+        bool narrow = _hostArea.Size.X < CompactWidth;
         _sceneLayout.Vertical = narrow;
         SyncInlinePlaceStrip();
-        bool shortReading = ShortModernReading;
-        bool storyPriority = StoryPriorityLayout;
-        _sceneStage.CustomMinimumSize = narrow
-            ? new Vector2(0, _surfaceMode == SurfaceMode.InlineNative
-                ? Mathf.Clamp(_modern.Size.Y * .48f, 184, 320) : storyPriority ? 44 : shortReading ? 62 : 118)
-            : ArtFirstReading ? Vector2.Zero : new Vector2(310, 0);
         _sceneStage.SizeFlagsVertical = narrow ? SizeFlags.ShrinkBegin : SizeFlags.ExpandFill;
         _sceneStage.SizeFlagsStretchRatio = 1;
         _readingRail.SizeFlagsStretchRatio = .95f;
         _readingRail.CustomMinimumSize = narrow || ArtFirstReading ? Vector2.Zero : new Vector2(475, 0);
+        ReflowCompactStage();
+    }
+
+    private (int Room, int Gaps) MeasureDecisionSpace(int height)
+    {
+        int gaps = 1; // paper and choice list
+        foreach (var child in _readingColumn.GetChildren())
+        {
+            if (child is not Control { Visible: true } row || row == _dialoguePaper || row == _choiceScroll) continue;
+            height -= Mathf.CeilToInt(row.GetCombinedMinimumSize().Y);
+            ++gaps;
+        }
+        // Keep the short-stage reading allowance when the return button
+        // moves into the heading. Smaller type should show more context.
+        int line = Mathf.CeilToInt(_transcript.GetThemeFont("normal_font").GetHeight(_readingType)) + _readingSpacing;
+        const int paperInsets = 2 * 4, context = 2 * NormalType;
+        return (height - line - context - paperInsets, gaps);
+    }
+
+    private void ReflowCompactStage()
+    {
+        const int fullStage = 118, regularChoices = 112, compactChoices = 82;
+        bool narrow = _sceneLayout.Vertical;
+        bool reading = !ArtFirstReading;
+        // The panel can grow beyond its clipped parent under minimum-size pressure.
+        // Only the parent's allocation is spendable, even on the first frame of a shrink.
+        int height = Mathf.FloorToInt(_hostArea.Size.Y);
+        ArrangeDecisionGrid();
+        bool compact = narrow && reading && height < ShortReadingHeight;
+        bool tight = compact && _readingType >= 2 * NormalType;
+        float stage = tight ? 44 : compact ? 62 : fullStage;
+        int trim = WideReadingTrim;
+        int choices = narrow ? regularChoices : 152 - trim + 2 * WideRailInsetTrim(trim);
+        if (reading && _choiceScroll.Visible && _tail is not null)
+        {
+            var (room, gaps) = MeasureDecisionSpace(height);
+            // Include the insets painted by PaintReadingRail and PaintDialoguePaper
+            // together with each gap, before restoring the next larger layout.
+            int padding = narrow ? 14 + 5 : 26 - WideRailInsetTrim(trim) + 9;
+            int regular = room - 2 * padding - 8 * gaps - (narrow ? fullStage : 0);
+            int remaining = room - 2 * (8 + 2) - 6 * gaps;
+            compact = regular < compactChoices;
+            tight = compact && (_readingType >= 2 * NormalType || remaining < compactChoices);
+            stage = fullStage;
+            if (compact)
+            {
+                if (tight) remaining = room - 2 * (6 + 2) - 4 * gaps;
+                // Only restore a stacked stage when its whole caption fits.
+                int strip = tight ? 44 : 62;
+                stage = narrow && remaining >= compactChoices + strip
+                    ? Math.Clamp(remaining - regularChoices, strip, fullStage) : 0;
+                int rowHeight = Mathf.CeilToInt(_choiceLabels[0].GetThemeFont("font").GetHeight(_readingType)) + 14;
+                choices = Math.Max(Math.Max(40, rowHeight), remaining - (int)stage);
+            }
+            else
+            {
+                if (height >= 505 && _choices.Columns > 1)
+                {
+                    int rows = (_choiceButtons.Count(b => b.Visible) + _choices.Columns - 1) / _choices.Columns;
+                    int line = Mathf.CeilToInt(_choiceLabels[0].GetThemeFont("font").GetHeight(_readingType));
+                    choices = Math.Clamp(rows * (Math.Max(line + 14, 40) + 4), 42, height * 2 / 5);
+                }
+                choices = Math.Min(choices, regular);
+            }
+        }
+        ShortModernReading = compact;
+        StoryPriorityLayout = tight;
+        _sceneStage.Visible = !narrow || stage > 0;
+        _sceneStage.CustomMinimumSize = narrow ? new Vector2(0, stage) : ArtFirstReading ? Vector2.Zero : new Vector2(310, 0);
+        _choiceScroll.CustomMinimumSize = new Vector2(0, choices);
+        int separation = tight ? 4 : compact ? 6 : 8;
+        if (_readingColumn.GetThemeConstant("separation") != separation)
+            _readingColumn.AddThemeConstantOverride("separation", separation);
         PaintReadingRail();
-        _stageEyebrow.Visible = !shortReading;
-        _stageTitle.AddThemeFontSizeOverride("font_size", shortReading ? 20 : narrow ? 25 : 36);
-        _readingColumn.AddThemeConstantOverride("separation", storyPriority ? 4 : shortReading ? 6 : 8);
-        int wideTrim = WideReadingTrim;
-        int wideChoiceHeight = 152 - (wideTrim - 2 * WideRailInsetTrim(wideTrim));
-        _choiceScroll.CustomMinimumSize = new Vector2(0, shortReading ? 82 : narrow ? 112 : wideChoiceHeight);
+        _stageEyebrow.Visible = !compact;
+        _stageTitle.AddThemeFontSizeOverride("font_size", compact ? 20 : narrow ? 25 : 36);
         PaintStageCaption();
     }
 
@@ -463,7 +548,8 @@ public partial class NextWorkbench
         // Use only the in-process flag from the matching currently presented
         // request. TimeoutMs is the configured duration, not a clock.
         var live = NextBridge.Latest;
-        bool visible = !NativeSurfaceActive && !_transitioning && !_closing &&
+        bool visible = !_transitioning && !_closing && !_privacy && !PresentationOwnsInput &&
+            !Exploring && !ReadingHistory && _scroll is { Visible: true } &&
             _presentationFailure is null &&
             live is { Ended: false, RequestId: >= 0, AuthorShowsTimer: true } &&
             live.InputType is not ("Void" or "PrimitiveMouseKey") &&
@@ -475,6 +561,7 @@ public partial class NextWorkbench
     {
         var source = backwards ? _previousChoices : _nextChoices;
         if (!_pager.IsVisibleInTree() || source.Disabled) return;
+        CancelShortcut();
         _choiceOffset += backwards ? -ChoicePageSize : ChoicePageSize;
         // A physical press can outlive a page. Recycled buttons must never
         // dispatch the choice recorded for the same slot on the previous page.
@@ -488,7 +575,6 @@ public partial class NextWorkbench
     private void SetReadingType(int size)
     {
         if (_transcript is null) return;
-        bool oldPriority = StoryPriorityLayout;
         _readingType = size;
         int passageType = _fixedCanvasPreview ? Mathf.RoundToInt(size * 1.5f) : size;
         _transcript.AddThemeFontSizeOverride("normal_font_size", passageType);
@@ -500,19 +586,15 @@ public partial class NextWorkbench
             _choiceLabels[i].AddThemeFontSizeOverride("font_size", size);
             MeasureChoice(i);
         }
-        if (oldPriority != StoryPriorityLayout) ReflowReadingScene();
-        else
-        {
-            PaintReadingRail();
-            SyncInlinePlaceStrip();
-        }
+        ReflowCompactStage();
+        SyncInlinePlaceStrip();
     }
 
     private void UpdateStoryKeyCue()
     {
         if (_transcript is null || _storyHeading is null) return;
         var scroll = _transcript.GetVScrollBar();
-        SetStoryKeyCue(_surfaceMode == SurfaceMode.Reading && !EditingPalette && !ReadingHistory &&
+        SetStoryKeyCue(!EditingPalette && !ReadingHistory &&
             _transcript.IsVisibleInTree() && _transcript.HasFocus() &&
             scroll.MaxValue - scroll.MinValue > scroll.Page + 1);
     }
@@ -527,9 +609,20 @@ public partial class NextWorkbench
     }
 
     private bool IsTallFocusedChoice(Button button) =>
-        _surfaceMode == SurfaceMode.Reading && !EditingPalette && !ReadingHistory &&
+        !EditingPalette && !ReadingHistory &&
         button.HasFocus() && button.IsVisibleInTree() && !button.Disabled &&
         _choiceScroll.Size.Y > 1 && button.Size.Y > _choiceScroll.Size.Y + 1;
+
+    private void OnChoiceListResized()
+    {
+        ArrangeDecisionGrid();
+        UpdateChoiceReadHint();
+        // Never scroll a held, clipped action back under the pointer.
+        if (_pressedChoices.Any(intent => intent != null)) return;
+        // Earlier rows can move this one even if its own size is unchanged.
+        if (GetViewport().GuiGetFocusOwner() is Button current && Array.IndexOf(_choiceButtons, current) >= 0)
+            ScheduleChoiceReveal(preservePage: true);
+    }
 
     private void UpdateChoiceReadHint()
     {
@@ -537,8 +630,8 @@ public partial class NextWorkbench
         var focused = GetViewport().GuiGetFocusOwner();
         bool showKeys = focused is Button button && Array.IndexOf(_choiceButtons, button) >= 0 &&
             IsTallFocusedChoice(button);
-        const string title = "当前行动";
-        var text = showKeys ? title + " · Page Up / Page Down 阅读长选项" : title;
+        string title = _actionTitle;
+        var text = title + ShortcutHint + (showKeys ? " · Page Up / Page Down 阅读长选项" : "");
         if (_actionHeading.Text != text) _actionHeading.Text = text;
     }
 
@@ -550,15 +643,14 @@ public partial class NextWorkbench
             !IsTallFocusedChoice(button))
             return;
 
-        // Keep a small overlap between pages. Never jump into the
-        // adjacent choice or change focus, even at either boundary.
-        var view = _choiceScroll.GetGlobalRect();
-        var choice = button.GetGlobalRect();
+        // Consecutive key events can update the scrollbar before the list
+        // moves on screen. The row's position within the list stays fixed.
+        float page = _choiceScroll.Size.Y;
         int current = _choiceScroll.ScrollVertical;
-        int top = Mathf.RoundToInt(current + choice.Position.Y - view.Position.Y);
-        int bottom = Mathf.CeilToInt(current + choice.End.Y - view.End.Y);
-        int overlap = Math.Min(Mathf.RoundToInt(view.Size.Y / 2), _readingType + 4);
-        int step = Math.Max(1, Mathf.RoundToInt(view.Size.Y) - overlap);
+        int top = Mathf.RoundToInt(button.Position.Y);
+        int bottom = Mathf.CeilToInt(button.Position.Y + button.Size.Y - page);
+        int overlap = Math.Min(Mathf.RoundToInt(page / 2), _readingType + 4);
+        int step = Math.Max(1, Mathf.RoundToInt(page) - overlap);
         int direction = key.Keycode == Key.Pagedown ? 1 : -1;
         _choiceScroll.ScrollVertical = Math.Clamp(current + direction * step, top, bottom);
         GetViewport().SetInputAsHandled();
@@ -568,32 +660,48 @@ public partial class NextWorkbench
     {
         var button = _choiceButtons[slot];
         var label = _choiceLabels[slot];
-        var font = label.GetThemeFont("font");
-        if (font is null) return;
-        float height = font.GetMultilineStringSize(label.Text, HorizontalAlignment.Left,
-            Math.Max(1, button.Size.X - 28), _readingType, -1,
-            TextServer.LineBreakFlag.Mandatory | TextServer.LineBreakFlag.WordBound |
-            TextServer.LineBreakFlag.Adaptive).Y;
-        // The shaped label can require more room than a stand-alone font
-        // measurement, for example when punctuation and fallback glyphs mix.
-        float shapedHeight = label.GetCombinedMinimumSize().Y;
-        var minimum = new Vector2(0, Math.Max(40, Mathf.Ceil(Math.Max(height + 14, shapedHeight))));
+        // The caption owns wrapping, fallback glyphs and line spacing. Its
+        // minimum changes after layout supplies the actual width, including
+        // when the button itself did not resize (e.g. a smaller type size).
+        float height = label.Size.X > 1 ? label.GetCombinedMinimumSize().Y : 0;
+        var minimum = new Vector2(0, Math.Max(40, Mathf.Ceil(height) + 14));
         if (button.CustomMinimumSize != minimum) button.CustomMinimumSize = minimum;
     }
+
+    // Godot can retain focus after a wheel scroll. Check both ends of every
+    // press (keyboard, gamepad or pointer), including a scroll before release.
+    private bool ChoiceInView(Button button) => ChoiceVisibility.EnsureReadable(_choiceScroll, button);
 
     private void ActivateChoice(int slot)
     {
         var intent = _pressedChoices[slot];
         _pressedChoices[slot] = null;
-        if (intent is null || MediaPanelOpen || EditingPalette || ReadingHistory || NativeSurfaceActive || Exploring || _transitioning || _closing || _presentationFailure is not null) return;
-        var frame = intent.Frame;
+        if (intent is null || PresentationOwnsInput || MediaPanelOpen || EditingPalette || ReadingHistory ||
+            Exploring || _transitioning || _closing || _presentationFailure is not null ||
+            !ChoiceInView(_choiceButtons[slot])) return;
+        ActivatePresented(intent);
+    }
+
+    private void SubmitIntent(ChoiceIntent intent)
+    {
+        if (PresentationOwnsInput) return;
+        if (ResolveChoice(intent) is not { } frame)
+        {
+            if (intent.SearchIndex.HasValue) _scroll?.ShowBetaMessage("行动已变化，请重新选择。");
+            return;
+        }
+        if (intent.SearchIndex is int index)
+        {
+            _scroll?.SubmitChoice(frame, intent.Value, command: frame.Choices[index]);
+            return;
+        }
         if (frame.DecisionId is not null && frame.InputType is ("IntValue" or "StrValue"))
         {
             var active = _shown;
             if (active is not null && active.SessionId == frame.SessionId && _submittedRevision != active.Revision &&
-                NextBridge.Choose(frame.DecisionId, intent.Value))
+                DispatchChoice(frame, frame.DecisionId, intent.Value))
             {
-                _submittedRevision = active.Revision;
+                _submittedRevision = frame.Revision;
                 RenderChoices();
                 RenderInput();
             }

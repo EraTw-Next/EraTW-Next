@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import platform
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -74,13 +75,19 @@ def validate_smoke(result: subprocess.CompletedProcess[str]) -> None:
 
 
 def smoke(project: Path) -> None:
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from tools.modern_entry import verify_sample_entry
+    project = project.resolve()
+    verify_sample_entry(project)
     executable = os.environ.get('GODOT_BIN')
     if not executable:
         raise RuntimeError('Set GODOT_BIN to the verified Mono executable.')
     # Imports are necessary even headless; building C# alone does not import scenes.
     subprocess.run([executable, '--headless', '--path', str(project), '--editor', '--import', '--quit'],
                    check=True, timeout=180)
-    result = subprocess.run([executable, '--headless', '--path', str(project), '--', '--self-test'],
+    verify_sample_entry(project)
+    result = subprocess.run([executable, '--headless', '--path', str(project), 'res://Player.tscn', '--', '--self-test'],
                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=90)
     print(result.stdout)
     print(result.stderr)

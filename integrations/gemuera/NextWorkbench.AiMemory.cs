@@ -48,7 +48,7 @@ public partial class NextWorkbench
         private void RefreshAiMemoryPage()
         {
             _localRecall.Text = _keepRecall ? "本地记忆 · 开" : "本地记忆 · 关";
-            _slotRecall.Disabled = !_keepRecall || !EmueraThread.instance.NextHasCheckpointProfile;
+            _slotRecall.Disabled = !_keepRecall || !HasCheckpointProfile;
             _slotRecall.Text = _saveRecall ? "随手动档保留 · 开" : "随手动档保留 · 关";
             _seeRecall.Disabled = _frame is null || !ActorRecalls(_frame).Any();
             _recallNote.Text = $"本分支 {_recall.Count} / 40 轮 · " + (_attachedRecall is { } attached ? $"关联槽 {attached.Slot:00}" : "未关联手动槽") +

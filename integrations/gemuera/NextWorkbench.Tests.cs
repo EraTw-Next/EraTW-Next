@@ -64,7 +64,8 @@ public partial class NextWorkbench
     {
         await EmueraThread.AssertNextStopDoesNotHoldLifecycleGateAsync();
         var beforeRevocation = frame;
-        Guid revokedIntent = EmueraThread.instance.AssertNextQueuedRevocation(frame);
+        Guid revokedIntent = EmueraThread.instance.AssertNextQueuedRevocation(
+            frame, RequestAgentPermit, DispatchAgentChoice, RevokePlanPermit);
         frame = await WaitFor(f => f.Receipt?.IntentId == revokedIntent);
         AssertNative(frame.Receipt is { Outcome: "stale-before-consumption", Progress: "rejected-or-failed" } &&
             frame.RequestId == beforeRevocation.RequestId &&
@@ -80,13 +81,15 @@ public partial class NextWorkbench
             frame.Receipt.FollowingRequestId == frame.RequestId,
             "Native UI input lost its original identity or authoritative following wait.");
         var waiting = frame;
-        EmueraContent.instance.TestNextNativeButton("60", waiting.ButtonGeneration - 1);
+        await WaitForPresentationAsync(waiting);
+        AssertNative(!DispatchPresented(waiting with { ButtonGeneration = waiting.ButtonGeneration - 1 }, "60", _ => true),
+            "A stale generation reached command transport.");
         for (int i = 0; i < 3; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         AssertNative(NextBridge.Latest?.RequestId == waiting.RequestId && NextBridge.Latest?.Receipt == waiting.Receipt,
             "A stale native button advanced the following WAIT.");
         // A CURRENT native button can still advance WAIT; no blanket ban on
         // button input or special waits is used to fix the old-generation case.
-        EmueraContent.instance.TestNextNativeButton("", waiting.ButtonGeneration);
+        AssertNative(Submit(waiting, ""), "A live wait was rejected.");
         frame = await WaitFor(f => f.RequestId != waiting.RequestId && Transcript(f).Contains("NEXT_TRANSIENT_CONTINUED"));
         AssertNative(!Transcript(frame).Contains("NEXT_TRANSIENT_A") &&
             !Transcript(frame).Contains("NEXT_TRANSIENT_B"), "CLEARLINE did not execute natively.");
@@ -97,7 +100,7 @@ public partial class NextWorkbench
         AssertNative(a >= 0 && b > a && remove > b, "Intermediate native output was lost/reordered.");
         AssertNative(transient[a].Source?.File.Contains("MAIN.ERB", StringComparison.OrdinalIgnoreCase) == true,
             "Native source location is missing.");
-        await TestDeveloperHistoryAsync(() => TestHistoryViewsAsync(archive, transient[a].Sequence - 1, frame));
+        await TestDeveloperHistoryAsync(() => TestScrollHistoryViewsAsync(archive, transient[a].Sequence - 1, frame));
 
         from = archive.Count;
         frame = await Act(frame, "70", "NEXT_BURST_DONE");
@@ -106,7 +109,7 @@ public partial class NextWorkbench
         AssertNative(burst.Length == 1024, $"Slow reader lost burst records: {burst.Length}");
         for (int i = 0; i < burst.Length; i++)
             AssertNative(burst[i].Text == $"NEXT_BURST_{i}", "Burst output order changed.");
-        await TestDeveloperHistoryAsync(() => TestLatestHistoryPageAsync(archive, frame));
+        await TestDeveloperHistoryAsync(() => TestScrollLatestHistoryPageAsync(archive, frame));
 
         frame = await Act(frame, "10", "NEXT_STATE:10:");
         await WaitForPresentationAsync(frame);
@@ -116,9 +119,52 @@ public partial class NextWorkbench
         AssertNative(await StopAsync(), "Actual native stop failed.");
         AssertNative(!EmueraThread.instance.IsSessionActive, "Stopped worker still alive.");
         AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, old.Revision, "10"), "Stopped input accepted.");
+        await WaitForLayout(5);
+        var recovery = UiControl<Button>(_boot, "BootDiagnostics");
+        AssertNative(_boot.Phase == BootPhase.Failed && W1InView(recovery) &&
+            !recovery.GetGlobalRect().Intersects(UiControl<Button>(_boot, "BootSettings").GetGlobalRect()),
+            "Stopped session did not offer diagnostics.");
+        void RecoveryPad(JoyButton button)
+        {
+            foreach (bool down in new[] { true, false })
+            {
+                using var pad = new InputEventJoypadButton { ButtonIndex = button, Pressed = down };
+                GetViewport().PushInput(pad, true);
+            }
+        }
+        RecoveryPad(JoyButton.DpadRight);
+        AssertNative(recovery.HasFocus(), "Controller could not reach session recovery.");
+        RecoveryPad(JoyButton.A);
+        await WaitForLayout();
+        AssertNative(_diagnosticSheet.Visible && _overlays.Top == UiLayer.Diagnostic &&
+            !EmueraThread.instance.IsSessionActive, "Controller did not open stopped-session diagnostics.");
+        await CancelFromController();
+        AssertNative(!SheetOpen && recovery.HasFocus() && !EmueraThread.instance.IsSessionActive,
+            "Controller return lost the recovery button or restarted the session.");
+        GD.Print("ERATW_PAD_RECOVERY:PASS focus=true return=true stopped=true");
+        recovery.ReleaseFocus();
+        TapShortcut(Key.Tab);
+        AssertNative(recovery.HasFocus(), "Keyboard could not reach session recovery.");
+        PushEnter();
+        await WaitForLayout();
+        AssertNative(_diagnosticSheet.Visible && _overlays.Top == UiLayer.Diagnostic, "Recovery entry did not open the session diagnostics.");
+        TapShortcut(Key.F2);
+        await WaitForLayout();
+        AssertNative(DrawerOpen && !_diagnosticSheet.Visible, "Settings did not replace diagnostics.");
+        TapShortcut(Key.Escape);
+        await WaitForLayout();
+        AssertNative(recovery.HasFocus(), "Settings lost the recovery entry.");
+        PushEnter();
+        await WaitForLayout();
+        AssertNative(_state.IsVisibleInTree() && !_restart.Disabled && _stop.Disabled &&
+            UiControl<Button>(_diagnosticSheet, "SheetBack").HasFocus() && !EmueraThread.instance.IsSessionActive,
+            $"Session recovery failed: state={_state.IsVisibleInTree()} restart={_restart.Disabled} stop={_stop.Disabled} focus={FocusOwner?.Name} top={_overlays.Top} live={EmueraThread.instance.IsSessionActive} shown={_shown?.Ended} latest={NextBridge.Latest?.Ended}.");
+        await CancelFromController();
+        AssertNative(!SheetOpen && recovery.HasFocus(), "Recovery did not return to the failed session.");
         AssertNative(await RestartAsync(), "Actual native restart failed.");
         frame = await WaitFor(f => f.SessionId != old.SessionId && f.InputType == "IntValue" &&
             Transcript(f).Contains(welcome));
+        TraceTransition("observed");
         AssertNative(Transcript(frame).Contains("NEXT_STATE:0:初始称呼"), "World state leaked across restart.");
         AssertNative(!NextBridge.Submit(old.SessionId, old.RequestId, old.Revision, "10"), "Prior-generation input accepted.");
         AssertNative(ReadEvents(archive).Any(e => e.Text.Contains("NEXT_TRANSIENT_A")),
@@ -128,6 +174,7 @@ public partial class NextWorkbench
         AssertNative(await RestartAsync(), "Restart while waiting for input failed.");
         frame = await WaitFor(f => f.SessionId != old.SessionId && f.InputType == "IntValue" &&
             Transcript(f).Contains(welcome));
+        TraceTransition("observed");
         AssertNative(Transcript(frame).Contains("NEXT_STATE:0:初始称呼"), "Repeated restart changed initial state.");
         GD.Print("ERATW_NATIVE_JOURNAL:PASS " + JsonSerializer.Serialize(new
         {
@@ -143,24 +190,22 @@ public partial class NextWorkbench
         GetWindow().Size = size;
         for (int i = 0; i < 4; i++)
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        AssertNative(Math.Abs(_modern.Size.X - size.X) <= 1,
-            $"Reading surface width {_modern.Size.X} did not follow actual window width {size.X}.");
+        AssertNative(GetWindow().Size == size && GetViewportRect().Size == (Vector2)size,
+            $"Host did not follow the physical window: window={GetWindow().Size} viewport={GetViewportRect()}.");
     }
 
-    private void PushEnter()
+    private void AssertPendingScroll(NativeFrame frame)
     {
-        using var down = new InputEventKey { Keycode = Key.Enter, Pressed = true };
-        using var up = new InputEventKey { Keycode = Key.Enter, Pressed = false };
-        GetWindow().PushInput(down, true);
-        GetWindow().PushInput(up, true);
+        AssertNative(NextBridge.Latest is { } live && KeyOf(live) == KeyOf(frame) &&
+            live.Receipt == frame.Receipt && _shown is { } seen && KeyOf(seen) == KeyOf(frame),
+            $"Presentation operation replaced the wait: expected={KeyOf(frame)}, live={NextBridge.Latest?.RequestId}.");
     }
+
+    private void PushEnter() => TapShortcut(Key.Enter);
 
     private async Task<NativeFrame> TestAutomaticNativeAsync(NativeFrame frame)
     {
-        AssertNative(FindChild("InlineNativeNotice", true, false) is Label,
-            "Inline native is missing a visible input-ownership cue.");
-        var notice = (Label)FindChild("InlineNativeNotice", true, false)!;
-        AssertNative(!notice.IsVisibleInTree(), "Native cue appeared in reading mode.");
+        AssertModernTree();
         var blocked = await Act(frame, "83", "NEXT_PRIMITIVE_WAIT");
         await WaitForPresentationAsync(blocked);
         bool fallback = blocked.Primitive is null;
@@ -168,44 +213,25 @@ public partial class NextWorkbench
             NextBridge.Latest is { } owned && owned.SessionId == blocked.SessionId &&
             owned.RequestId == blocked.RequestId && owned.Receipt == blocked.Receipt,
             "The primitive wait did not retain its authoritative input identity.");
-        if (fallback)
-        {
-            AssertNative(NeedsNativePresentation(blocked) && _modern.IsVisibleInTree() && _native.IsVisibleInTree() &&
-                notice.IsVisibleInTree() && _native.HasFocus() && !_native.InputSuspended &&
-                !_choiceScroll.IsVisibleInTree() && Math.Abs(_native.Size.X - _sceneStage.Size.X) <= 1,
-                "An unprojectable primitive request did not give exclusive focus to the embedded host.");
-            _historyWindow.Show();
-            AssertNative(_viewport.GuiDisableInput, "Opening history did not suspend native input.");
-            _historyWindow.Hide();
-            AssertNative(!_viewport.GuiDisableInput, "Closing history did not restore eligible native input.");
-        }
-        else
-        {
-            AssertNative(!NeedsNativePresentation(blocked) && _primitivePanel.IsVisibleInTree() &&
-                _primitiveArea.HasFocus() && !_native.IsVisibleInTree() && _viewport.GuiDisableInput &&
-                !_choiceScroll.IsVisibleInTree() && !notice.IsVisibleInTree(),
-                "A witnessed primitive request did not give exclusive focus to the modern board.");
-            _historyWindow.Show();
-            AssertNative(PrimitiveBlocked(), "Opening history did not suspend primitive input.");
-            _historyWindow.Hide();
-            AssertNative(!PrimitiveBlocked(), "Closing history did not restore eligible primitive input.");
-        }
+        AssertNative(!fallback && _primitivePanel.IsVisibleInTree() &&
+            _primitiveArea.HasFocus() && !_scroll!.IsVisibleInTree() && ReferenceEquals(_boardFrame, _shown),
+            "A witnessed primitive request did not give exclusive focus to the modern board.");
+        _historyWindow.Show();
+        AssertNative(PrimitiveBlocked(), "Opening history did not suspend primitive input.");
+        _historyWindow.Hide();
+        AssertNative(!PrimitiveBlocked(), "Closing history did not restore eligible primitive input.");
+        AssertPendingScroll(blocked);
+        _primitiveArea.GrabFocus();
+        TapShortcut(Key.A);
         var resumed = await WaitFor(f => f.SessionId == frame.SessionId &&
             f.InputType == "IntValue" && Transcript(f).Contains("NEXT_PRIMITIVE_DONE"));
         await WaitForPresentationAsync(resumed);
-        if (fallback && _native.IsVisibleInTree())
-        {
-            AssertNative(!NeedsNativePresentation(resumed) && _inlineToggle.IsVisibleInTree() && !_inlineToggle.Disabled,
-                "The resolved primitive wait did not expose the actual Return control.");
-            _inlineToggle.GrabFocus();
-            PushEnter();
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        }
-        AssertNative(!notice.IsVisibleInTree() && !_primitivePanel.IsVisibleInTree() &&
-            _modern.IsVisibleInTree() && !_native.IsVisibleInTree() && !_inlineToggle.IsVisibleInTree() &&
+        AssertModernTree();
+        AssertNative(!_primitivePanel.IsVisibleInTree() && _scroll!.IsVisibleInTree() &&
+            resumed.Receipt is { Outcome: "handled" } receipt && receipt.RequestId == blocked.RequestId &&
             NextBridge.Latest?.RequestId == resumed.RequestId && NextBridge.Latest?.Receipt == resumed.Receipt,
-            "Primitive completion did not restore reading or consumed another decision.");
-        GD.Print($"ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true route={(fallback ? "embedded" : "modernBoard")}");
+            "Primitive completion did not restore the scroll or consumed another decision.");
+        GD.Print("ERATW_INLINE_AUTO:PASS primitiveRequest=true historySuspends=true sameVM=true route=modernBoard");
         return resumed;
     }
 
@@ -223,15 +249,14 @@ public partial class NextWorkbench
     private async Task AssertBackdropAsync(NativeFrame frame, Color? expected)
     {
         if (!OS.GetCmdlineUserArgs().Any(a => a.StartsWith("--next-background-map="))) return;
-        AssertNative(FindChild("SceneBackgroundImage", true, false) is TextureRect,
-            "Configured background has no stage texture target.");
-        var image = (TextureRect)FindChild("SceneBackgroundImage", true, false)!;
+        var image = _scroll!.FixtureSky;
         await WaitForPresentationAsync(frame);
         var timeout = System.Diagnostics.Stopwatch.StartNew();
         do
         {
-            if (expected is null && image.Texture is null) { AssertExplorationBackdrops(); return; }
-            if (expected is not null && image.Texture is { } texture && !texture.GetSize().IsEqualApprox(Vector2.Zero))
+            if (expected is null && image.Texture is null && _localBackdrop.Texture is null) { AssertExplorationBackdrops(); return; }
+            if (expected is not null && image.Texture is { } texture && ReferenceEquals(_localBackdrop.Texture, texture) &&
+                image.IsVisibleInTree() && !texture.GetSize().IsEqualApprox(Vector2.Zero))
             {
                 using var pixels = texture.GetImage();
                 if (pixels is not null && pixels.GetPixel(0, 0).IsEqualApprox(expected.Value))
@@ -260,9 +285,10 @@ public partial class NextWorkbench
         Control Page(string name) => FindChild(name, true, false) as Control
             ?? throw new InvalidOperationException("Workbench page missing: " + name);
         var journal = NextBridge.Journal;
-        Activate(Named("WorldOpen"));
+        GoToWorld(WorldPage.Atlas, true);
+        await WaitForLayout();
         AssertExplorationBackdrops();
-        AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_modern.IsVisibleInTree(),
+        AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_scroll!.IsVisibleInTree() && _worldShell.IsVisibleInTree(),
             "Map did not replace reading inside the workbench.");
         var detail = Page("WorldAtlas").FindChild("ExitDetail", true, false) as Label;
         Activate(Named("List_river_7"));
@@ -324,15 +350,15 @@ public partial class NextWorkbench
         AssertNative(stage is { Visible: false }, "Unbound person inherited the previous portrait.");
         Activate(roster.Entry("keeper"));
         AssertNative(stage is { Visible: true }, "Returning to the bound person did not restore the portrait.");
-        AssertNative(Page("WorldPeopleView").IsVisibleInTree() && !_native.IsVisibleInTree() &&
+        AssertNative(Page("WorldPeopleView").IsVisibleInTree() &&
             roster.InspectedId == "keeper", "The modern people page did not retain its inspected person.");
         Activate(Named("WorldBack"));
         AssertNative(Page("WorldAtlas").IsVisibleInTree() && Named("WorldPeople").HasFocus(),
             "Return from people did not restore the map and focus.");
-        AssertNative(Page("WorldAtlas").IsVisibleInTree() && !_native.IsVisibleInTree(),
+        AssertNative(Page("WorldAtlas").IsVisibleInTree(),
             "The modern atlas was not available.");
         Activate(Named("WorldBack"));
-        AssertNative(_modern.IsVisibleInTree(), "Returning to reading hid the story.");
+        AssertNative(_scroll!.IsVisibleInTree() && !_worldShell.IsVisibleInTree(), "Returning to reading hid the story.");
         for (int i = 0; i < 4; i++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         var current = NextBridge.Latest;
         AssertNative(current?.SessionId == frame.SessionId && current.RequestId == frame.RequestId &&
@@ -352,24 +378,26 @@ public partial class NextWorkbench
             string welcome = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(prefix))?[prefix.Length..]
                 ?? "NEXT_READY";
             var frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome));
+            await WaitForPresentationAsync(frame);
+            await ResizeReadingFixtureAsync(new Vector2I(1280, 720));
+            AssertModernTree();
+            TestWaitClock();
+            AssertPendingScroll(frame);
+            // Offline projection contracts use synthetic frames. Never mount
+            // an add-on, change the real menu or publish a player command.
+            ModContractTests.RunBinding();
+            AssertNative(NextBridge.Latest?.SameInput(frame) == true && NextBridge.Latest.Receipt == frame.Receipt,
+                "Projecting mod hints changed the live player wait.");
+            GD.Print("ERATW_MOD_BINDING:PASS projection=true sameWait=true mounted=false");
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             await WaitForPresentationAsync(frame);
             await TestResourceWorkingSetAsync(frame);
             frame = await TestNativeResourceLoopAsync(frame);
             frame = await TestWorldNavigationAsync(frame);
-            await TestBackdropCompositionAsync(frame, portrait: false);
-            await TestAppearancePersistenceAsync(frame);
-            await TestThemePreviewAsync(frame);
-            await TestAppearanceKeyboardAsync(frame);
-            await TestAccentPreviewAsync(frame);
-            await TestReadingFontAsync(frame);
-            await TestShortReadingViewportAsync(frame);
-            await TestReadingToolOrderAsync(frame);
-            await TestShortAppearancePreviewAsync(frame);
-            await TestCompactHistoryAsync(frame);
-            await TestControllerPanelReturnAsync(frame);
-            while (!ReferenceEquals(_stream, NextBridge.Journal))
-                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await TestScrollBackdropAsync(frame, portrait: false);
+            await TestScrollAppearanceAsync(frame);
+            await TestScrollHistoryAsync(frame);
+            await UiWait(() => ReferenceEquals(_stream, NextBridge.Journal), "Presentation has the wrong journal.");
             frame = await TestJournalAndRestartAsync(frame, welcome);
             AssertNative(Transcript(frame).Contains("NEXT_LEGACY_SEMANTICS_OK"), "Legacy semantics fixture did not execute.");
             AssertNative(Transcript(frame).Contains("NEXT_RESOURCE_SEMANTICS_OK"), "Resource fixture did not execute.");
@@ -378,62 +406,19 @@ public partial class NextWorkbench
                 "Duplicate animation frames polluted the retained first resource.");
             AssertNative(frame.World is not null && frame.World.Values.Any(v => v.Key == "master" && v.Available),
                 "Native world observation missing at safe point.");
+            if (OS.GetCmdlineUserArgs().Contains("--next-author-focus-test"))
+            {
+                await WaitForPresentationAsync(frame);
+                await TestAuthorFocusAsync(frame);
+            }
             frame = await TestActionPagingAsync(frame);
             frame = await TestWrappedActionAsync(frame);
-            frame = await Act(frame, "80", "NEXT_REFRESH");
-            AssertNative(_modern.FindChild("SceneStage", true, false) is Control,
-                "Reading-first scene stage missing.");
-            AssertNative(_modern.FindChild("ReadingRail", true, false) is Control,
-                "Reading-first rail missing.");
-            await WaitForPresentationAsync(frame);
-            var choiceButton = _choiceButtons[0];
-            AssertNative(choiceButton.Visible && !choiceButton.Disabled, "Current action is not available.");
-            choiceButton.GrabFocus();
-            var wide = new Vector2I(1280, 720);
-            var narrow = new Vector2I(720, 600);
-            await ResizeReadingFixtureAsync(wide);
-            AssertNative(!_sceneLayout.Vertical && _readingRail.Position.X > _sceneStage.Position.X,
-                "Wide scene did not place the reading rail beside the stage.");
-            await ResizeReadingFixtureAsync(narrow);
-            SetReadingType(LargeType);
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            AssertNative(_sceneLayout.Vertical && _readingRail.Position.Y >= _sceneStage.Size.Y - 1 &&
-                _readingRail.Size.X <= 721, "Narrow scene was scaled instead of laid out under the stage.");
-            AssertNative(_transcript.GetThemeFontSize("normal_font_size") == LargeType &&
-                _choiceLabels[0].Text.EndsWith("再看看对岸的灯。", StringComparison.Ordinal) &&
-                _choiceLabels[0].GetLineCount() > 1 && choiceButton.Size.Y >= 60, "Large Chinese choice was not kept at full length and given room to wrap.");
-            AssertNative(choiceButton.HasFocus() && NextBridge.Latest?.SessionId == frame.SessionId,
-                "Reflow or type change lost focus or restarted the VM.");
-            SetReadingType(NormalType);
-            await ResizeReadingFixtureAsync(wide);
-            AssertNative(choiceButton.HasFocus(), "Returning to wide layout lost the choice focus.");
-
-            var redisplay = NextBridge.Latest!;
-            choiceButton.EmitSignal(BaseButton.SignalName.ButtonDown);
-            await ToSignal(GetTree().CreateTimer(.4), SceneTreeTimer.SignalName.Timeout);
-            var recentRequest = NextBridge.Latest!.RequestId;
-            frame = await WaitFor(f => f.RequestId != recentRequest && f.FunctionName == "NEXT_REFRESH_MENU");
-            AssertNative(frame.DecisionId == redisplay.DecisionId, "Display-only refresh changed choice meaning.");
-            AssertNative(!NextBridge.Submit(redisplay.SessionId, redisplay.RequestId, redisplay.Revision, "81"),
-                "An expired raw request was accepted.");
-            // Dispatch on the actual on-screen button, without a retry or a raw fallback.
-            choiceButton.EmitSignal(BaseButton.SignalName.Pressed);
-            frame = await WaitFor(f => f.FunctionName == "NEXT_MENU" && Transcript(f).Contains("NEXT_REFRESH_DONE"));
-            AssertNative(!NextBridge.Choose(redisplay.DecisionId!, "81"), "Consumed choice context was reused.");
-            await WaitForPresentationAsync(frame);
-            choiceButton.EmitSignal(BaseButton.SignalName.ButtonDown);
-            var nextMenu = await Act(frame, "10", "NEXT_STATE:10:");
-            await WaitForPresentationAsync(nextMenu);
-            choiceButton.EmitSignal(BaseButton.SignalName.Pressed);
-            await ToSignal(GetTree().CreateTimer(.12), SceneTreeTimer.SignalName.Timeout);
-            AssertNative(NextBridge.Latest?.DecisionId == nextMenu.DecisionId,
-                "A released press was retargeted to a different, newer decision.");
-            GD.Print("ERATW_READING_SCENE:PASS wide=1280 narrow=720 largeType=23 sameVM=true stableFocus=true guardedChoice=true");
+            var nextMenu = await TestScrollRefreshAsync(frame);
             // Reload the fixture so the existing checks retain their independent initial state.
             AssertNative(await RestartAsync(), "Reading-scene fixture restart failed.");
             frame = await WaitFor(f => f.InputType == "IntValue" && Transcript(f).Contains(welcome) &&
                 f.SessionId != nextMenu.SessionId);
+            TraceTransition("observed");
             var initial = frame;
             await AssertBackdropAsync(frame, new Color("#c0382c"));
             using var lateA = _backdropProfile is { } profile
@@ -443,7 +428,7 @@ public partial class NextWorkbench
                 : null;
             frame = await Act(frame, "10", "NEXT_STATE:10:");
             await AssertBackdropAsync(frame, new Color("#245ca0"));
-            await TestBackdropCompositionAsync(frame, portrait: true);
+            await TestScrollBackdropAsync(frame, portrait: true);
             if (lateA is not null)
             {
                 AssertNative(lateA.Image is not null && lateA.Digest is not null, "Stale result test has no actual A pixels.");
@@ -467,12 +452,13 @@ public partial class NextWorkbench
             AssertNative(frame.InputType == "StrValue", "INPUTS is not a string wait.");
             frame = await Act(frame, "访客🙂", "NEXT_NAMED:访客🙂");
             frame = await Act(frame, "30", "NEXT_SAVED:");
-            frame = await TestBackdropCaptionAsync(frame);
+            frame = await Act(frame, "10", "NEXT_STATE:20:");
             await AssertBackdropAsync(frame, null);
             if (lateA is not null)
             {
                 ApplyBackdropResult(lateA);
-                AssertNative(_localBackdrop.Texture is null && _fallbackBackdrop.Visible &&
+                await CheckScrollFallbackAsync(frame);
+                AssertNative(_localBackdrop.Texture is null && _scroll!.FixtureSky.Texture is null &&
                     _backdropNotice.Text == "默认背景" && _stageStatus.TooltipText.Contains("未配置", StringComparison.Ordinal),
                     "A stale read replaced the unmapped fallback.");
                 frame = await Act(frame, "10", "NEXT_STATE:30:");
@@ -485,6 +471,8 @@ public partial class NextWorkbench
                     _backdropNotice.AccessibilityName == _stageStatus.TooltipText &&
                     _localBackdrop.Texture is null && frame.SessionId == initial.SessionId,
                     "Missing file did not leave usable same-session fallback.");
+                await CheckScrollFallbackAsync(frame);
+                GD.Print("ERATW_SCROLL_FALLBACK:PASS compact=true ordinary=true caption=true sameVM=true");
                 GD.Print("ERATW_LOCAL_BACKDROP:PASS twoImages=true staleIgnored=true unmappedFallback=true missingFallback=true sharedExploration=true");
             }
             frame = await Act(frame, "40", "NEXT_LOADED:10:访客🙂");
@@ -492,12 +480,13 @@ public partial class NextWorkbench
             frame = await TestTimedCueAsync(frame);
             frame = await Act(frame, "50", "NEXT_TIMEOUT");
             frame = await WaitFor(f => Transcript(f).Contains("NEXT_TIMED:99") && f.InputType == "IntValue");
-            frame = await TestInputContextAsync(frame);
+            frame = await TestScrollInputContextAsync(frame);
             frame = await TestAutomaticNativeAsync(frame);
-            AssertNative(_modern.Visible && !_native.Visible, "The player did not return to modern projection.");
+            AssertNative(_scroll!.IsVisibleInTree(), "The player did not return to modern projection.");
             AssertNative(NextBridge.Submit(frame.SessionId, frame.RequestId, frame.Revision, "90"), "Final command not queued.");
             var finished = await WaitFor(f => Transcript(f).Contains("NEXT_FINISHED:10:访客🙂"));
             await WaitForPresentationAsync(finished);
+            AssertModernTree();
             var timings = _projectionSamples.OrderBy(x => x).ToArray();
             AssertNative(timings.Length > 0, "No actual UI consumption was measured.");
             GD.Print("ERATW_NATIVE_SMOKE:PASS " + JsonSerializer.Serialize(new

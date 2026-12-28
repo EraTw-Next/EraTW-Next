@@ -9,33 +9,62 @@ public partial class NextWorkbench
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private bool _transitioning, _closing;
 
+    private int _transitionNumber;
+
+    private void TraceTransition(string phase)
+    {
+        if (_traceProjection)
+            GD.Print($"ERATW_SESSION_TRANSITION id={_transitionNumber} phase={phase}");
+    }
+
     private async Task<bool> TransitionAsync(bool restart)
     {
         // Repeated UI restart clicks are one operation, not queued resets.
         if (_transitioning || _closing) return false;
         await _lifecycle.WaitAsync();
-        _transitioning = true;
-        ApplyNativeInputOwner();
-        RenderChoices(); RenderInput();
         try
         {
-            if (restart) await _nativeMain.NextRestartAsync();
-            else await _nativeMain.NextStopAsync();
+            _transitioning = true;
+            ++_transitionNumber;
+            TraceTransition(restart ? "restart" : "stop");
+            EndTitle();
+            ObserveSceneMedia();
+            SyncPanelInput();
+            RenderChoices(); RenderInput();
+            TraceTransition("prepared");
+            if (restart)
+            {
+                await _nativeMain.NextRestartAsync(() => TraceTransition("stopped"));
+                TraceTransition("started");
+            }
+            else
+            {
+                await _nativeMain.NextStopAsync();
+                TraceTransition("stopped");
+            }
             return true;
         }
         catch (Exception error)
         {
-            _state.Text = "会话切换未完成，保留原宿主：" + error.Message;
-            _diagnostics.Show();
+            TraceTransition("failed");
+            _state.Text = "会话切换未完成，请查看诊断信息：" + error.Message;
+            ShowDiagnostics();
             GD.PushError(error.ToString());
             return false;
         }
         finally
         {
             _transitioning = false;
-            ApplyNativeInputOwner();
-            RenderChoices(); RenderInput();
-            _lifecycle.Release();
+            try
+            {
+                SyncPanelInput();
+                RenderChoices(); RenderInput();
+                TraceTransition("rebound");
+            }
+            finally
+            {
+                _lifecycle.Release();
+            }
         }
     }
 
@@ -44,23 +73,63 @@ public partial class NextWorkbench
 
     public override void _Notification(int what)
     {
+        if (what == NotificationWMGoBackRequest)
+        {
+            if (!_closing && !_privacy && _shortcuts != null)
+            {
+                using var back = new InputEventKey { Keycode = Key.Escape, Pressed = true };
+                BackFromPresentation(back);
+            }
+            return;
+        }
         if (what != NotificationWMCloseRequest) return;
-        if (_startupRecovery is not null) GetTree().Quit(2);
+        if (_nativeMain is null) _ = CloseStartupAsync(_startupRecovery != null ? 2 : 0);
         else _ = CloseAsync(0);
+    }
+
+    private async Task QuitAfterBindingsAsync(int code)
+    {
+        // Godot 4.7 can finish the C# language while finalizers are still
+        // dropping transient StyleBox/Tween bindings. Drain only on exit,
+        // after producers stop, and let deferred native releases run while
+        // the scene tree and its main-thread dispatcher are still alive.
+        var tree = GetTree();
+        await ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        await Task.Run(() =>
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        });
+        await ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        tree.Quit(code);
+    }
+
+    private async Task CloseStartupAsync(int code)
+    {
+        if (_closing || !AllowAuthorExit(code)) return;
+        _closing = true;
+        if (_workbench != null) await _workbench.ShutdownAsync();
+        if (_boot != null) await _boot.ShutdownAsync();
+        while (_openingBinary) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await QuitAfterBindingsAsync(code);
     }
 
     private async Task CloseAsync(int code)
     {
-        if (_closing) return;
+        if (_closing || !AllowAuthorExit(code)) return;
         _closing = true;
+        EndTitle();
+        ObserveSceneMedia();
         await _lifecycle.WaitAsync();
         _transitioning = true;
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         try
         {
             // No new preset checks can start while closing. Finish their native
             // image decoding before Godot tears down its runtime.
-            await DrainMediaPresetChecksAsync();
+            await Task.WhenAll(DrainMediaPresetChecksAsync(), _boot.ShutdownAsync(),
+                _workbench?.ShutdownAsync() ?? Task.CompletedTask,
+                _mediaWindow?.ShutdownAsync() ?? Task.CompletedTask);
             await _nativeMain.NextStopAsync();
             // Quit is deferred until the iteration ends. Stop the owner before
             // releasing its cursor; _ExitTree may safely run afterward.
@@ -81,13 +150,13 @@ public partial class NextWorkbench
                         nativeStopped = true, processingStopped = true, readerReleased = true
                     }));
             }
-            GetTree().Quit(code);
+            await QuitAfterBindingsAsync(code);
         }
         catch (Exception error)
         {
             _closing = false;
             _state.Text = "退出未完成，原运行时仍需处理：" + error.Message;
-            _diagnostics.Show();
+            ShowDiagnostics();
             GD.PushError(error.ToString());
             if (_test) GetTree().Quit(3);
         }

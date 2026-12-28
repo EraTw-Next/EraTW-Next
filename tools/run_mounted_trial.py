@@ -105,6 +105,71 @@ def check_watch(path: Path) -> None:
         raise ValueError(f"请检查观察配置 {path}：{error}") from error
 
 
+def mounted_presentation(content: Path, preflight: bool) -> list[str]:
+    # Absent artwork is normal. The scroll resolves partial indexes and draws
+    # its paper scene for missing assets. Existing paths still require validation.
+    options = ["--next-region=n01-tw-a-4910", "--next-h07-live-preview"]
+    media = content / "mount/media"
+    if not os.path.lexists(media):
+        return options
+    media = checked(content, media)
+    if not media.is_dir():
+        raise ValueError(f"Expected a mounted media directory: {media}")
+    for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png"):
+        if os.path.lexists(media / index):
+            checked(media, media / index)
+    options.append(f"--next-media={media}")
+    watch = media / "watch.json"
+    if os.path.lexists(watch):
+        watch = checked(content, watch)
+        if preflight:
+            check_watch(watch)
+        options.append(f"--next-watch={watch}")
+    return options
+
+
+def register_candidate(bundle: Path, game: Path, pack: Path) -> dict:
+    """Stage data only, into a fresh mount. Never replace an existing release or engine."""
+    import tempfile
+    from tools.n01 import launch
+    bundle, game, pack = map(launch._local, (bundle, game, pack))
+    if (bundle / 'mount').exists() or bundle.is_relative_to(game) or game.is_relative_to(bundle) or pack.is_relative_to(bundle):
+        raise ValueError('Expected a separate bundle with no existing mount')
+    tables = launch._csv(game)
+    with launch._stable_pack(pack):
+        raw = launch._read(pack, limit=171_000_000)
+        identity = launch.verify_native(raw, tables)
+    bundle.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=bundle) as tmp:
+        stage = Path(tmp) / 'mount'
+        (stage / 'n01').mkdir(parents=True)
+        (stage / 'n01/native.etw').write_bytes(raw)
+        (stage / 'n01/native.identity').write_text(launch._wire(identity), encoding='ascii')
+        for name, data in tables.items():
+            target = stage / 'tables/CSV' / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        stage.rename(bundle / 'mount')
+    return {'pack_format': identity['format'], 'pack_sha256': identity['packageSha256']}
+
+
+def mounted_session(content: Path, selected: dict, store: Path):
+    from tools.n01 import launch
+    pack, declared = mounted_candidate(content, selected)
+    return launch.prepare(checked(content, content / 'mount/tables'), pack, store,
+                          sound_root=launch.sound_directory(content / 'mount'), expected_sha256=declared)
+
+
+def mounted_candidate(content: Path, selected: dict) -> tuple[Path, str]:
+    pack = content / 'mount/n01/native.etw'
+    if not pack.is_file():
+        raise ValueError(f'PACK_MISSING file={pack}')
+    declared = selected.get('pack_sha256')
+    if selected.get('pack_format') != 'ETWKJ001' or not isinstance(declared, str) or not re.fullmatch('[0-9a-f]{64}', declared):
+        raise ValueError(f'PACK_DIGEST invalid candidate file={pack}')
+    return checked(content, pack), declared
+
+
 def main(argv: list[str] | None = None) -> int:
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument("--bundle", type=Path, required=True,
@@ -164,22 +229,38 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     selected = stamp if content == root else manifest(content, "candidate.json")
     if any(selected.get(key) != stamp.get(key) for key in ("host_sha256", "engine_sha256")):
         raise ValueError("Incompatible content bundle: select the matching engine and host release.")
-    pack = checked(content, content / "mount/n01/native.json")
-    game = checked(content, content / "mount/tables")
-    receipt = manifest(content, "mount/n01/receipt.json")
-    declared = receipt.get("pack_sha256")
-    if (not isinstance(declared, str) or not re.fullmatch(r"[a-f0-9]{64}", declared)
-            or declared != selected.get("pack_sha256") or sha256(pack) != declared):
-        raise ValueError("Content receipt mismatch. Restore mount/ and candidate.json from the same bundle.")
+    marker = content / 'mount/n01/native.identity'
+    if marker.exists():
+        registered = launch._receipt(launch._read(checked(content, marker), limit=1024).decode('ascii'))
+        # A fresh engine-only shell can receive a data registration. Never
+        # override a pre-existing release pin or reinterpret a legacy mount.
+        for key, value in (('pack_format', registered['format']), ('pack_sha256', registered['packageSha256'])):
+            if key in selected and selected[key] != value:
+                raise ValueError(f'PACK_DIGEST conflicting registration file={marker}')
+            selected[key] = value
     pack_format = selected.get("pack_format")
-    if pack_format != receipt.get("pack_format") or pack_format not in (None, "n01-native-1", "n01-kojo-pair-1"):
-        raise ValueError("Content pack format mismatch. Restore matching candidate and receipt.")
-    selection = {"kojo_pair_sha256": declared} if pack_format == "n01-kojo-pair-1" else {}
+    binary_pack = pack_format == 'ETWKJ001'
+    if not binary_pack and (content / 'mount/n01/native.etw').exists():
+        raise ValueError(f'PACK_VERSION unregistered binary file={content / "mount/n01/native.etw"}')
+    game = checked(content, content / "mount/tables")
+    if binary_pack:
+        pack, declared = mounted_candidate(content, selected)
+        selection = {}
+    else:
+        pack = checked(content, content / "mount/n01/native.json")
+        receipt = manifest(content, "mount/n01/receipt.json")
+        declared = receipt.get("pack_sha256")
+        if (not isinstance(declared, str) or not re.fullmatch(r"[a-f0-9]{64}", declared)
+                or declared != selected.get("pack_sha256") or sha256(pack) != declared):
+            raise ValueError("Content receipt mismatch. Restore mount/ and candidate.json from the same bundle.")
+        if pack_format != receipt.get("pack_format") or pack_format not in (None, "n01-native-1", "n01-kojo-pair-1"):
+            raise ValueError("Content pack format mismatch. Restore matching candidate and receipt.")
+        selection = {"kojo_pair_sha256": declared} if pack_format == "n01-kojo-pair-1" else {}
 
     # An executable profile is never selected by the Phase 1 directory scan.
     # Freeze it before the existing check, recovery and play paths diverge.
     if args.rule_profile is not None:
-        if selection:
+        if binary_pack or selection:
             raise ValueError("Rule profiles for paired native packs require a compatible native extension.")
         from tools.n01.rule_profile import selected as approved_profile
         pack = stack.enter_context(approved_profile(args.rule_profile, args.approve_rules, pack,
@@ -198,6 +279,11 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     reject_nested_store(data)
     store = launch._local(data / "n01-saves")
     checkpoints = launch._local(data / "n01-checkpoints")
+    if binary_pack and (args.list_recovery or args.recover is not None):
+        stack.enter_context(launch._stable_pack(pack))
+        identity, _, _ = launch._binary_selection(pack, store, launch._csv(game))
+        if identity['packageSha256'] != declared:
+            raise ValueError(f'PACK_DIGEST file={pack} mismatched recovery version')
     if args.list_recovery:
         sources = launch.recovery_sources(game, pack, store, **selection) if store.exists() else []
         print(json.dumps({"store": str(store), "checkpoints": str(checkpoints), "sources": sources}, ensure_ascii=False))
@@ -232,29 +318,26 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
     if missing:
         raise ValueError("启动组件不完整：" + ", ".join(missing) + "。请将同版完整包解压到新目录，保留原玩家数据。")
     host = checked(root, root / "host")
+    from tools.modern_entry import verify_modern_entries
+    verify_modern_entries(host)
     binary = checked(root, host / ".godot/mono/temp/bin/Debug/gemuera-c#.dll")
     exe = checked(root, root / "engine/Godot_v4.7-stable_mono_win64.exe")
     if sha256(binary) != stamp.get("host_sha256") or sha256(exe) != stamp.get("engine_sha256"):
         raise ValueError("Staged binaries do not match the candidate receipt. Re-extract the original host and engine.")
-    media = checked(content, content / "mount/media")
-    watch = checked(content, media / "watch.json")
-    if args.check:
-        check_watch(watch)
-    for index in ("actors/index.json", "scenes/index.json", "scenes/bindings.json", "scroll/gensokyo_map.png"):
-        if not checked(media, media / index).is_file():
-            raise ValueError(f"Missing mounted playtest artwork index: {index}")
+    presentation = [] if binary_pack else mounted_presentation(content, args.check)
     startup_status = os.environ.get("ERATW_STARTUP_STATUS") == "1" and not args.check
     if startup_status:
         print("ERATW_STARTUP:preparing-session", flush=True)
     with ExitStack() as play_stack:
-        session = play_stack.enter_context(launch.prepare(
-            game, pack, store, sound_root=launch.sound_directory(content / "mount"), **selection))
+        selected_session = mounted_session(content, selected, store) if binary_pack else launch.prepare(
+            game, pack, store, sound_root=launch.sound_directory(content / "mount"), **selection)
+        session = play_stack.enter_context(selected_session)
         if startup_status:
             print("ERATW_STARTUP:verifying-session", flush=True)
         session.verify()
         history = launch._local(data / "history" / session.vault.name) if args.keep_history else None
         if args.check:
-            print(f"Verified native pack and matching tables; Godot was not launched.\n"
+            print(f"Preflight only; Godot was not launched.\n"
                   f"Content: {content}\nData: {data}\nNative: {session.vault}\nCheckpoints: {checkpoints}\n"
                   f"History: {history or 'temporary'}")
             return 0
@@ -295,9 +378,8 @@ def _mounted(args: argparse.Namespace, stack: ExitStack) -> int:
             if prefs is None or os.path.lexists(host_lock) or error.errno not in (errno.EROFS, errno.EACCES):
                 raise
         command = [str(exe), "--path", str(host), "res://Next/NextWorkbench.tscn",
-                   "--", f"--game-root={session.game}", f"--next-media={media}",
-                   f"--next-watch={watch}", "--next-region=n01-tw-a-4910",
-                   "--next-h07-live-preview", "--next-scroll", f"--next-n01-checkpoint-root={checkpoints}"]
+                   "--", f"--game-root={session.game}", f"--next-n01-checkpoint-root={checkpoints}"]
+        command.extend(presentation)
         if startup_status:
             print("ERATW_STARTUP:starting-godot", flush=True)
         result = session.run(command, cwd=host, env=env)

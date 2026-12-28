@@ -14,8 +14,11 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from tools.authoring.publication import publish_new
-from tools.n01.batch import Profile, Session
-from tools.n01.compiler import COMPILER, IR_VERSION, State
+from tools.authoring.document import AuthoringError
+from tools.authoring.workspace import Workspace
+from tools.authoring import conservation, validation
+from tools.n01.batch import Profile, enumerate_inputs
+from tools.n01.compiler import COMPILER, IR_VERSION
 from tools.n01.launch import _decode, _local, _read
 from tools.n01.pack import _pack
 from tools.n01.review import input_id
@@ -82,50 +85,37 @@ def _row(build, path):
         status = "inert"
     else:
         status = max(u.state for u in units).name.lower()
-    diagnostics = []
-    for unit in units:
-        for issue in unit.issues:
-            via = None
-            if issue.via is not None:
-                target, ordinal = issue.via
-                via = {"path": target, "unit": ordinal}
-            diagnostics.append(_diagnostic(issue.code, issue.state.name.lower(),
-                                           message=f"{unit.source_name or '[source]'}: {issue.code}",
-                                           path=path, span=issue.at, via=via))
     return dict(source_path=path, source_revision=source.digest, encoding=source.encoding,
-                status=status, diagnostics=diagnostics)
+                status=status, diagnostics=[])
 
 
 def _inspect(source, drafts=False, method_source=None, *, strict=False):
-    return Session().build(_local(Path(source)), Profile.native_rules(), drafts=drafts,
+    return validation.AuthorSession().build(_local(Path(source)), Profile.native_rules(), drafts=drafts,
                            native=strict, method_source=method_source)
+
+
+def inspect_candidate(directory: Path) -> dict:
+    """Read the same coverage/skip evidence as the offline candidate CLI."""
+    from tools.n01.kojo_candidate import inspect_candidate as inspect_coverage
+    return inspect_coverage(_local(Path(directory)))
 
 
 def inspect_source(source: Path, *, drafts=False, method_source=None) -> dict:
     """Inspect a selected author input tree; report source-bound frontend facts."""
-    try:
-        build = _inspect(source, drafts, method_source)
-        rows = [_row(build, path) for path in build.files]
-        diagnostics = [d for row in rows for d in row["diagnostics"]]
-        if drafts:
-            for row in rows:
-                if Path(row["source_path"]).suffix.casefold() != ".story":
-                    row["status"] = "blocked"
-                    d = _diagnostic("source-mode", path=row["source_path"])
-                    row["diagnostics"].append(d)
-                    diagnostics.append(d)
-        states = {row["status"] for row in rows}
-        status = "blocked" if "blocked" in states or not rows else (
-            "legacy" if "legacy" in states else "generated")
-        if not rows:
-            diagnostics.append(_diagnostic("empty-source", hint="Select an input with ERB or editable story files."))
-        return {**_base(build), "status": status, "files": rows,
-                "diagnostics": diagnostics, "profile": asdict(build.profile),
-                "proof": {"frontend": "inspected", "native_pack": "not_checked"}}
-    except (OSError, ValueError) as error:
-        return {**_base(), "status": "blocked", "files": [],
-                "diagnostics": [_problem(error, "source-inspection")],
-                "proof": {"frontend": "blocked", "native_pack": "not_checked"}}
+    build, report = validation.inspect_tree(_local(Path(source)), drafts=drafts, method_source=method_source)
+    rows = [_row(build, path) for path in build.files] if build else []
+    root = Path(source).resolve()
+    prefix = root.relative_to(conservation.project_root(root)).as_posix()
+    by_path = {(Path(prefix) / row['source_path']).as_posix(): row for row in rows}
+    for issue in report['diagnostics']:
+        if issue['path'] in by_path:
+            row = by_path[issue['path']]
+            row['diagnostics'].append(issue)
+            row['status'] = 'blocked'
+    return {**_base(build), **report, 'validation': report, 'files': rows,
+            'status': 'generated' if report['status'] == 'passed' else 'blocked',
+            'profile': asdict(build.profile) if build else None,
+            'proof': {'frontend': 'inspected' if build else 'blocked', 'native_pack': 'not_checked'}}
 
 
 def translate(source: Path, path: str, *, method_source=None) -> dict:
@@ -140,6 +130,11 @@ def translate(source: Path, path: str, *, method_source=None) -> dict:
                 hint="Choose an exact ERB path from the current inspection result.")]
             return result
         result.update(_row(build, path))
+        report = validation.analyze(build, validation.DiagnosticReport(result['source_revision']))
+        result['validation'] = report
+        result['diagnostics'] = [d for d in report['diagnostics'] if d['path'] == path]
+        if result['diagnostics']:
+            result['status'] = 'blocked'
         if result["status"] == "generated":
             try:
                 text = build.draft(path)
@@ -169,27 +164,27 @@ def _new_output(output, *inputs):
 
 def build_candidate(source: Path, output: Path, *, drafts=False, method_source=None) -> dict:
     """Strictly compile one complete source mode; publish only a new native pack."""
-    result = {**_base(), "status": "blocked", "diagnostics": [],
-              "proof": {"native_pack": "not_checked"}}
-    try:
-        output = _new_output(output, source)
-        build = _inspect(source, drafts, method_source, strict=True)
-        result.update(_base(build))
-        for path in build.files:
-            result["diagnostics"].extend(_row(build, path)["diagnostics"])
-        if any(u.state is not State.GENERATED for group in build.files.values() for u in group):
-            return result
-        data = _pack(build)
-        with TemporaryDirectory(prefix='author-pack-', dir=output.parent) as folder:
-            staged = Path(folder) / 'native.json'
-            staged.write_bytes(data)
-            publish_new(staged, output)
-        result.update(status="generated", output=str(output),
-                      proof={"native_pack": "compiled", "sha256": sha256(data).hexdigest(),
-                             "profile": asdict(build.profile)})
-    except (OSError, ValueError) as error:
-        result["diagnostics"].append(_problem(error, "candidate-build"))
-    return result
+    build, report = validation.inspect_tree(_local(Path(source)), drafts=drafts, method_source=method_source)
+    result = {**_base(build), 'status': 'blocked', 'proof': {'native_pack': 'not_checked'}}
+    if report['status'] == 'passed':
+        try:
+            data = _pack(build)
+            output = _new_output(output, source)
+            with TemporaryDirectory(prefix='author-pack-', dir=output.parent) as folder:
+                staged = Path(folder) / 'native.etw'
+                staged.write_bytes(data)
+                if staged.read_bytes() != data:
+                    raise AuthoringError('WRITE_CONFLICT', 'Staged ETWKJ001 package changed.')
+                publish_new(staged, output)
+            if output.read_bytes() != data:
+                raise AuthoringError('WRITE_CONFLICT', 'Candidate readback mismatch.')
+            report.update(writes=True, build_ok=True)
+            result.update(status='generated', output=str(output),
+                          proof={'native_pack': 'compiled', 'sha256': sha256(data).hexdigest(),
+                                 'profile': asdict(build.profile)})
+        except (OSError, ValueError, AuthoringError, RecursionError) as error:
+            report.problem(error, str(source), stage='build')
+    return {**report, **result, 'validation': report.finish()}
 
 
 def validate_mod(package: Path, *, assembly_path=None, official_root=None,
@@ -282,20 +277,46 @@ def validate_mod(package: Path, *, assembly_path=None, official_root=None,
 
 def build_rule_profile(source, base, packages, output, method_source=None, *, counter_filter=False):
     """Compose a detached rules profile; approval hash is not an approval grant."""
-    result = {"status": "blocked", "behavior": "unverified", "diagnostics": [],
-              "proof": {"composition": "not_checked"}}
+    result = {'status': 'blocked', 'behavior': 'unverified', 'proof': {'composition': 'not_checked'}}
+    report = validation.DiagnosticReport()
     try:
-        packages = list(packages)
+        packages = [_local(Path(p)) for p in packages]
         output = _new_output(output, source, base, *packages)
-        with TemporaryDirectory(prefix="author-rules-", dir=output.parent) as folder:
-            staged = Path(folder) / "profile"
-            digest = compose_profile(Path(source), Path(base), [Path(p) for p in packages], staged,
+        projects = {}
+        source_root = conservation.project_root(Path(source))
+        if (source_root / '.eratw-next/faithful').exists():
+            projects[source_root] = {p.relative_to(source_root).as_posix(): sha256(_read(p)).hexdigest()
+                                     for p in enumerate_inputs(_local(Path(source)), True)}
+        for package in packages:
+            root = conservation.project_root(package)
+            entries = projects.setdefault(root, {})
+            for name in ('manifest.json', 'rules.erb'):
+                member = package / name
+                entries[member.relative_to(root).as_posix()] = sha256(_read(member)).hexdigest()
+        for root, entries in projects.items():
+            validation.publication(Workspace(root), entries, report)
+        if report['status'] != 'passed':
+            return {**report, **result, 'validation': report}
+        with TemporaryDirectory(prefix='author-rules-', dir=output.parent) as folder:
+            staged = Path(folder) / 'profile'
+            digest = compose_profile(Path(source), Path(base), packages, staged,
                                      method_source=method_source, counter_filter=counter_filter)
-            receipt = json.loads((staged / "receipt.json").read_bytes())
+            for root, entries in projects.items():
+                for name, expected in entries.items():
+                    if sha256(_read(root / name)).hexdigest() != expected:
+                        raise AuthoringError('WRITE_CONFLICT', f'Rule input changed: {name}')
+            receipt_bytes = (staged / 'receipt.json').read_bytes()
+            receipt = json.loads(receipt_bytes)
+            if (sha256(receipt_bytes).hexdigest() != digest or
+                    sha256((staged / 'native.etw').read_bytes()).hexdigest() != receipt['pack_sha256']):
+                raise AuthoringError('WRITE_CONFLICT', 'Staged profile receipt or package mismatch.')
             publish_new(staged, output)
-        result.update(status="generated", output=str(output),
-                      proof={"composition": "compiled", "receipt_sha256": digest,
-                             "receipt": receipt, "player_approval": "not_granted"})
-    except (OSError, ValueError) as error:
-        result["diagnostics"].append(_problem(error, "rule-profile-build"))
-    return result
+        if (output / 'receipt.json').read_bytes() != receipt_bytes:
+            raise AuthoringError('WRITE_CONFLICT', 'Profile receipt readback mismatch.')
+        report.update(writes=True, build_ok=True, revision=digest)
+        result.update(status='generated', output=str(output),
+                      proof={'composition': 'compiled', 'receipt_sha256': digest,
+                             'receipt': receipt, 'player_approval': 'not_granted'})
+    except (OSError, ValueError, AuthoringError) as error:
+        report.problem(error, str(source), stage='build')
+    return {**report, **result, 'validation': report.finish()}

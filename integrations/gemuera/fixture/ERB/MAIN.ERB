@@ -148,7 +148,7 @@ $REFRESH
 CLEARLINE LINECOUNT - LINESTART
 PRINTL NEXT_REFRESH
 PRINTL 远处的灯在暮色里摇了两下。风沿着河岸吹过，水面上的光也跟着散开了。
-PRINTBUTTON "沿石阶走到河边，在灯下站一会儿，等薄雾从水面漫起来，再看看对岸的灯。", 81
+PRINTBUTTON "沿石阶走到河边，在「Moon Gate」的灯下站一会儿。遠處還亮著一盞燈；在紙上寫下 River Log 01 和𠮷字，再畫個🙂。沿木橋慢慢走過去，不要驚動蘆葦間的鳥；等到水面平靜，再把看見的燈火和水紋記下來。繼續沿岸走，直到最後一盞燈在霧裡只剩一團小小的光。沿石阶走到河边，在灯下站一会儿，等薄雾从水面漫起来，再看看对岸的灯。", 81
 PRINTL
 TINPUT 80, -1, 0, ""
 SIF RESULT == -1
@@ -160,7 +160,7 @@ RETURN
 
 @NEXT_PAGED_ACTIONS
 PRINTL NEXT_PAGED_ACTIONS_BEGIN
-PRINTBUTTON "路线 01", 101
+PRINTBUTTON "返回标题", 101
 PRINTL
 PRINTBUTTON "路线 02", 102
 PRINTL
@@ -215,6 +215,8 @@ RETURN
 @NEXT_WRAPPED_ACTIONS
 PRINTL NEXT_WRAPPED_ACTIONS_BEGIN
 PRINTBUTTON "沿石阶走到河边，在「Moon Gate」的灯下站一会儿。遠處還亮著一盞燈；在紙上寫下 River Log 01 和𠮷字，再畫個🙂。沿木橋慢慢走過去，不要驚動蘆葦間的鳥；等到水面平靜，再把看見的燈火和水紋記下來。繼續沿岸走，直到最後一盞燈在霧裡只剩一團小小的光。", 131
+PRINTL
+PRINTBUTTON "从桥头向北走，沿着石墙找到旧车站。把时刻表上最后一班列车的到达时间抄在本子里，再从候车室的窗边望向河对岸，直到渡船靠岸、乘客走下跳板，最后一盏路灯也熄灭。", 133
 PRINTL
 PRINTBUTTON "东边的小门", 132
 PRINTL

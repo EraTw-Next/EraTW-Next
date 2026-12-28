@@ -18,6 +18,7 @@ import tempfile
 import time
 
 from tools import run_player
+from tools.modern_entry import verify_modern_entries
 from tools.n01 import launch
 from tools.native_client import NativeClient
 
@@ -54,6 +55,7 @@ def compile_pair(folder: Path) -> list[Path]:
 
 @contextmanager
 def native(project, godot, folder, game, env, watch=None, *, bad_digest=False):
+    verify_modern_entries(project)
     endpoint, log = folder / 'endpoint.json', folder / 'host.log'
     options = ['--next-control=' + str(endpoint)]
     if watch:

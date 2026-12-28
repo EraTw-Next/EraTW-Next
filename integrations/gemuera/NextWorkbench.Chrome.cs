@@ -13,9 +13,7 @@ public partial class NextWorkbench
         var axes = argument?[prefix.Length..].Split('x');
         if (axes is not { Length: 2 } || !int.TryParse(axes[0], out int width) ||
             !int.TryParse(axes[1], out int height) || width is < 320 or > 4096 || height is < 240 or > 4096) return;
-        // ResolutionHelper.Apply runs synchronously in the native child's
-        // _Ready. Honor the opt-in QA size once afterwards; do not fight
-        // later user resizes or native settings.
+        // Apply the launch override once after layout, leaving later resizes alone.
         var size = new Vector2I(width, height);
         Callable.From(() =>
         {

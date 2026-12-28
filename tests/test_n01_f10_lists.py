@@ -35,3 +35,24 @@ class OrderedIntegerListTests(unittest.TestCase):
         with self.subTest(label='past end of private array'):
             result = build({'a.erb': '@SYSTEM_TITLE\n#DIM RoomCells,2\nRoomCells:1 = 1, 2\nRETURN\n'})
             self.assertTrue(unit(result).issues)
+
+    def test_private_matrix_rows_use_declared_capacity(self):
+        result = build({'a.erb':
+                        '@SYSTEM_TITLE\n#DIM DYNAMIC CN_CM,5,5\n'
+                        'CN_CM:0:0 = 256, 0, 0, 0, 0\n'
+                        'CN_CM:1:0 = LOCAL - 6, LOCAL:1 - 6\nRETURN\n'})
+        target = unit(result)
+        self.assertFalse(target.issues, target.issues)
+        stores = [op for op in target.ops if op.kind == 'integer-list-store']
+        self.assertEqual(len(stores), 2)
+        self.assertEqual(stores[0].value,
+                         (Slot('CN_CM', (0, 0)), (256, 0, 0, 0, 0)))
+        self.assertEqual(stores[1].value[0], Slot('CN_CM', (1, 0)))
+        self.assertEqual(stores[1].value[1],
+                         (Expr('-', (Slot('LOCAL', (0,)), 6)),
+                          Expr('-', (Slot('LOCAL', (1,)), 6))))
+
+        overflow = build({'a.erb':
+                          '@SYSTEM_TITLE\n#DIM DYNAMIC CN_CM,5,5\n'
+                          'CN_CM:0:0 = 1, 2, 3, 4, 5, 6\nRETURN\n'})
+        self.assertIn('integer-list', {issue.code for issue in unit(overflow).issues})

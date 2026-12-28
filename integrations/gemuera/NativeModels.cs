@@ -35,6 +35,8 @@ internal sealed record NativeFrame(
     // Only the live SHOW_ALLITEM safe point. Never serialized into a save or journal.
     [JsonIgnore] internal ImmutableArray<NativeOwnedItem>? OwnedItems { get; init; }
     [JsonIgnore] internal NativePrimitiveSurface? Primitive { get; init; }
+    [JsonIgnore] internal string[]? SceneMediaKeys { get; init; }
+    [JsonIgnore] internal bool AtScriptedTitle { get; init; }
     [JsonIgnore] internal NativeButtonSurface? ButtonSurface { get; init; }
     public NativeRegionFrame? Region { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -48,6 +50,7 @@ internal sealed record NativeFrame(
     // UI-only observation. Preserve the wire and journal contracts.
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool AuthorShowsTimer { get; init; }
+    [JsonIgnore] internal bool ScrollTargets { get; init; }
     [JsonIgnore] internal NativeValueEntry? ValueEntry { get; init; }
     [JsonIgnore]
     internal int? AcceptedQuestCount { get; init; }

@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace EraTW.Next.GEmuera;
 
@@ -42,6 +43,22 @@ internal sealed class PresentationJournal : IDisposable
     private FileStream? _writer;
     private long _count;
     private Exception? _fault;
+    private TaskCompletionSource? _tail;
+
+    // One notification for all cursors at the committed tail. Never run a
+    // reader on the producer or hold the file lock while awaiting a page.
+    internal Task WaitForAppend(long first)
+    {
+        if (first < Count) return Task.CompletedTask;
+        var signal = Volatile.Read(ref _tail);
+        if (signal is null)
+        {
+            var candidate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            signal = Interlocked.CompareExchange(ref _tail, candidate, null) ?? candidate;
+        }
+        // Append can win between the first count check and registration.
+        return first < Count ? Task.CompletedTask : signal.Task;
+    }
 
     public string Path { get; }
     public Guid SessionId { get; }
@@ -106,6 +123,7 @@ internal sealed class PresentationJournal : IDisposable
                 writer.Write(payload);
                 if (_count % Stride == 0) _index.Add(offset);
                 Volatile.Write(ref _count, _count + 1);
+                Interlocked.Exchange(ref _tail, null)?.TrySetResult();
                 return entry;
             }
             catch (Exception error) { _fault = error; throw; }

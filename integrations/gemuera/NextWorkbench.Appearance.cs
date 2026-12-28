@@ -22,7 +22,7 @@ public partial class NextWorkbench
         const string fixture = "--next-appearance-test-file=";
         _appearancePath = _test
             ? OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith(fixture, StringComparison.Ordinal))?[fixture.Length..]
-            : ProjectSettings.GlobalizePath("user://next/appearance.json");
+            : DrawerAppearancePath();
         if (_appearancePath is null) return;
         try
         {

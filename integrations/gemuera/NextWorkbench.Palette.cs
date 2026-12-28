@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using EraTW.Next.GEmuera;
 using Godot;
 
 public partial class NextWorkbench
@@ -80,6 +81,7 @@ public partial class NextWorkbench
             if (EditingPalette) ClosePalette(false);
             else
             {
+                if (!OpenPanel(EraTW.Next.GEmuera.UiLayer.Palette, () => ClosePalette(false))) return;
                 _previewPalette = _appliedPalette;
                 _draftAccent = _appliedAccent;
                 _draftTypeface = _appliedTypeface;
@@ -133,7 +135,9 @@ public partial class NextWorkbench
         column.AddChild(actions);
         // Keep the short-screen preview's editor width and row count unchanged.
         var large = new Button { Name = "ReadingSize", Text = "大字", ToggleMode = true };
-        large.Toggled += enlarged => SetReadingType(enlarged ? LargeType : NormalType);
+        _readingLarge = large;
+        large.Toggled += enlarged => SaveReadingLayout(enlarged ? LargeType : NormalType, _readingSpacing,
+            _readingGutter, _readingLayoutTheme);
         actions.AddChild(large);
         _readingSize = new Button { Name = "PaletteReadingLayout", Text = "排版" };
         _readingSize.Pressed += OpenReadingSize;
@@ -182,11 +186,11 @@ public partial class NextWorkbench
         var size = GetViewportRect().Size;
         // Decide from actual editor and preview widths in the active theme,
         // rather than dropping the choice sample at an arbitrary pixel width.
-        float requiredWidth = _appearanceEditors.GetCombinedMinimumSize().X +
+        bool showCard = EditingPalette && size.Y < 480 && size.X >= Mathf.Ceil(
+            _appearanceEditors.GetCombinedMinimumSize().X +
             _compactPreview.GetCombinedMinimumSize().X +
             _appearanceBody.GetThemeConstant("separation") +
-            _themeDrawer.GetThemeStylebox("panel").GetMinimumSize().X;
-        bool showCard = EditingPalette && size.Y < 480 && size.X >= Mathf.Ceil(requiredWidth);
+            _themeDrawer.GetThemeStylebox("panel").GetMinimumSize().X);
         if (showCard == _compactPreview.Visible) return;
         _fontSample.Reparent(showCard ? _compactPreviewColumn : _fontEditorRow, keepGlobalTransform: false);
         if (showCard) _compactPreviewColumn.MoveChild(_fontSample, 1);
@@ -218,19 +222,40 @@ public partial class NextWorkbench
         ApplyPalette();
         RefreshPaletteInput();
         _themeOpen.GrabFocus();
+        _overlays.Closed(EraTW.Next.GEmuera.UiLayer.Palette);
     }
 
     private void RefreshPaletteInput()
     {
-        ApplyNativeInputOwner();
+        SyncPanelInput();
         RenderChoices();
         RenderInput();
     }
 
     private void ApplyPalette()
     {
+        SetThemeRoles(_readingTheme, CurrentPalette);
+        PaintReadingSurfaces();
+    }
+
+    private void PaintReadingSurfaces()
+    {
         var p = CurrentPalette;
-        SetThemeRoles(_readingTheme, p);
+        // Keep the caption stable while hover, press and focus remain distinct without color alone.
+        var hover = Surface(p.Hover, 10, 5);
+        hover.BorderWidthLeft = 4;
+        hover.BorderColor = FocusAccent(p);
+        var down = Surface(p.Pressed, 10, 5);
+        down.BorderWidthLeft = 8;
+        down.BorderWidthBottom = 2;
+        down.BorderColor = FocusAccent(p);
+        foreach (var choice in _choiceButtons)
+        {
+            choice.MouseDefaultCursorShape = CursorShape.PointingHand;
+            choice.AddThemeStyleboxOverride("hover", hover);
+            choice.AddThemeStyleboxOverride("pressed", down);
+            choice.AddThemeStyleboxOverride("hover_pressed", down);
+        }
         var storyFocus = Surface(Colors.Transparent);
         storyFocus.BorderColor = FocusAccent(p);
         storyFocus.SetBorderWidthAll(3);
@@ -271,10 +296,10 @@ public partial class NextWorkbench
     {
         PaintDialoguePaper();
         bool narrow = _sceneLayout.Vertical;
-        int side = narrow ? 22 : 34;
+        int side = narrow || ShortModernReading ? 22 : 34;
         int vertical = StoryPriorityLayout ? 6 : ShortModernReading ? 8 : narrow ? 14 :
             26 - WideRailInsetTrim(WideReadingTrim);
-        if (!narrow && _surfaceMode == SurfaceMode.Reading && _modern.Size.X >= 1600 && !ArtFirstReading)
+        if (!narrow && _modern.Size.X >= 1600 && !ArtFirstReading)
         {
             var font = _transcript.GetThemeFont("normal_font");
             if (font is not null)
@@ -342,31 +367,23 @@ public partial class NextWorkbench
         return true;
     }
 
-    private Key? _inlineActivation;
-
     public override void _Input(InputEvent @event)
     {
-        // The gesture belongs to the opener, not to the viewport it brings into focus.
-        // Consume both halves before giving the native surface ownership of the next key.
-        if (@event is InputEventKey { Keycode: Key.Enter or Key.KpEnter } activation)
+        if (_waitPress.HasValue && @event.IsPressed()) _waitPress = null;
+        // The active overlay owns controller cancellation. Dismiss only
+        // their top layer, never the waiting game or the title behind them.
+        if (@event is InputEventJoypadButton &&
+            (_overlays.Top is UiLayer.Settings or UiLayer.Confirmation or UiLayer.Tools or UiLayer.Diagnostic or UiLayer.Authoring or UiLayer.Map ||
+             (_overlays.Top == UiLayer.Search && _searchWait != null && _tools.Visible)) &&
+            IsReadingPanelCancel(@event))
         {
-            bool onToggle = _inlineToggle is { Disabled: false } && _inlineToggle.HasFocus() &&
-                _inlineToggle.IsVisibleInTree() && !EditingPalette && !ReadingHistory && !MediaPanelOpen &&
-                !_readingDialog.Visible && !_checkpointPanel.Visible && !_closing && !_transitioning;
-            if (activation.Pressed && !activation.Echo)
-                _inlineActivation = onToggle && activation.IsActionPressed("ui_accept", false, true) ? activation.Keycode : null;
-            if (_inlineActivation == activation.Keycode)
-            {
-                GetViewport().SetInputAsHandled();
-                if (!activation.Pressed)
-                {
-                    _inlineActivation = null;
-                    if (onToggle) _inlineToggle.EmitSignal(BaseButton.SignalName.Pressed);
-                }
-                return;
-            }
+            GetViewport().SetInputAsHandled();
+            if (!_privacy && !_shortcuts.Covered) BackFromOverlay();
+            return;
         }
+        if (_nativeMain == null || PresentationOwnsInput) return;
         if (MediaPanelOpen || _readingDialog is { Visible: true }) return;
+        if (RouteReadingZoom(@event)) { GetViewport().SetInputAsHandled(); return; }
         if (ReadingHistory) { RouteHistoryInput(@event); return; }
         if (_scroll?.RouteBetaInput(@event) == true)
         {

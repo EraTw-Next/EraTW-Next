@@ -87,7 +87,18 @@ public partial class NextWorkbench
             _settings.AddChild(_agentDialog);
             _agentDialog.Visible = false;
             _agentDialog.AddCancelButton("关闭");
+            // Restore the actual policy at launch, but only construct the
+            // editor and developer tools when the player opens this dialog.
+            KeyButton(_settings, "Agent 设置", 866, 26, 174, 44, () =>
+            {
+                if (_agentText == null) BuildAgentEditor(settingPath);
+                RefreshAgentSettings();
+                _agentDialog.PopupCentered();
+            }, 20);
+        }
 
+        private void BuildAgentEditor(string settingPath)
+        {
             var scroll = new ScrollContainer
             {
                 Name = "AgentSettingsScroll", CustomMinimumSize = new Vector2(840, 540),
@@ -380,16 +391,11 @@ public partial class NextWorkbench
             };
             _veil.VisibilityChanged += () => { if (!_veil.Visible) Dismiss(); };
 
-            KeyButton(_settings, "Agent 设置", 866, 26, 174, 44, () =>
-            {
-                RefreshAgentSettings();
-                _agentDialog.PopupCentered();
-            }, 20);
-            RefreshAgentSettings();
         }
 
         private void RefreshAgentSettings()
         {
+            if (_agentText == null) return;
             AgentMode effective = _frame is { } frame ? CurrentAgentPolicy(frame).EffectiveMode : AgentMode.TextOnly;
             bool custom = !string.IsNullOrWhiteSpace(_agentSettings.Addon);
             bool fallback = !string.IsNullOrWhiteSpace(AgentPrompt.DefaultAddon);

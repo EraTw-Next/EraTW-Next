@@ -19,7 +19,7 @@ from typing import Iterator
 from .document import AuthoringError, Edit, Proposal, SourceDocument
 from .publication import publish_new
 from .file_lock import document_lock
-from . import recovery
+from . import conservation, recovery, validation
 
 
 class Workspace:
@@ -28,10 +28,23 @@ class Workspace:
         if not self.root.is_dir():
             raise AuthoringError("path", "Workspace root must be a directory.")
         self.writable = writable
+        self.confirm = None  # Local UI callback only; never set from a request.
+
+    def bind_faithful(self, relative, original=None, *, source_path=None, actor=None, author=None):
+        return conservation.bind(self, relative, original, source_path=source_path, actor=actor, author=author)
+
+    def verified(self, relative, data, report):
+        if self.path(relative).read_bytes() != data:
+            report.add('WRITE_CONFLICT', relative, stage='write')
+            report.require()
+        report['writes'] = True
+        if report.get('mode') == 'faithful':
+            conservation.accepted_write(self, relative, data)
+        return {'writes': True, 'validation': report, 'syntax_validation': report['syntax_validation']}
 
     def path(self, relative: str) -> Path:
         if (not relative or "\\" in relative or re.match(r"^[A-Za-z]:", relative) or
-                any(part in ("", ".", "..") for part in relative.split("/"))):
+                any(part in ("", ".", "..") or ":" in part or part.endswith((".", " ")) for part in relative.split("/"))):
             raise AuthoringError("path", "Use a canonical relative path with forward slashes.")
         parts = PurePosixPath(relative).parts
         if PurePosixPath(relative).is_absolute() or any(part.casefold() == ".eratw-next" for part in parts):
@@ -67,6 +80,9 @@ class Workspace:
     def _lock(self, relative: str) -> Iterator[Path]:
         if not self.writable:
             raise AuthoringError("read_only", "Writing requires explicit author-workspace authorization.")
+        owner = conservation.project_root(self.root)
+        if owner != self.root and (owner / '.eratw-next/faithful').exists():
+            raise AuthoringError('APPROVAL_REQUIRED', 'Open the owning faithful workspace, not a subtree.')
         metadata = self._metadata()
         lock = metadata / f"{self._path_id(relative)}.lock"
         with document_lock(lock):
@@ -124,8 +140,12 @@ class Workspace:
     def _commit(self, relative: str, path: Path, metadata: Path,
                 original: bytes, data: bytes, encoding: str | None) -> dict:
         original_revision = hashlib.sha256(original).hexdigest()
+        report = validation.save_report(self, relative, original, data)
         if data == original:
-            return {"changed": False, "revision": original_revision, "backup": None}
+            if report['mode'] == 'faithful':
+                conservation.accepted_write(self, relative, data)
+            return {'changed': False, 'revision': original_revision, 'backup': None, 'writes': False,
+                    'validation': report, 'syntax_validation': report['syntax_validation']}
         if not (stat.S_IMODE(path.stat().st_mode) & 0o222):
             raise AuthoringError("read_only", "The target document is marked read-only.")
         if path.stat().st_nlink > 1:
@@ -137,7 +157,8 @@ class Workspace:
             # Trusted local workspace, not a sandbox against a hostile local process.
             checked = self.path(relative)
             if hashlib.sha256(checked.read_bytes()).hexdigest() != original_revision:
-                raise AuthoringError("conflict", "Document changed while preparing the write.")
+                report.add('WRITE_CONFLICT', relative, stage='write')
+                report.require()
             retained = recovery.commit_preserving(
                 checked, temporary, document=relative, expected=original_revision,
                 proposed=data, encoding=encoding)
@@ -159,7 +180,7 @@ class Workspace:
             warning = "Atomic replacement completed; directory durability is platform-dependent."
         return {"changed": True, "revision": hashlib.sha256(data).hexdigest(),
                 "backup": backup.relative_to(self.root).as_posix(),
-                "directory_fsynced": durable, "warning": warning, **retained}
+                "directory_fsynced": durable, "warning": warning, **retained, **self.verified(relative, data, report)}
 
     def restore(self, relative: str, expected_revision: str, backup_revision: str,
                 encoding: str | None = None) -> dict:
@@ -205,7 +226,8 @@ class Workspace:
             data = recovery.material(path, relative, recovery_id, name, material_revision)
             # Recovery restores exact reviewed bytes, including an external
             # encoding the text editor cannot decode. It does not transcode.
-            if expected_revision == "missing":
+            if expected_revision == 'missing':
+                report = validation.save_report(self, relative, None, data)
                 temporary = self._write_temporary(path.parent, data)
                 try:
                     publish_new(temporary, path)
@@ -214,7 +236,7 @@ class Workspace:
                 finally:
                     temporary.unlink(missing_ok=True)
                 return {"changed": True, "revision": material_revision, "backup": None,
-                        "recovered_from": recovery_id, "warning": "Recreated only an absent path; original recovery materials retained."}
+                        "recovered_from": recovery_id, **self.verified(relative, data, report), "warning": "Recreated only an absent path; original recovery materials retained."}
             original = path.read_bytes()
             if hashlib.sha256(original).hexdigest() != expected_revision:
                 raise AuthoringError("conflict", "Current document changed before recovery.")
@@ -254,7 +276,11 @@ class Workspace:
         destination = destination.absolute()
         if destination.exists() or destination.is_symlink():
             raise AuthoringError("exists", "Export never overwrites existing files.")
-        fd, name = tempfile.mkstemp(prefix=".eratw-export-", suffix=".tmp", dir=destination.parent)
+        if '.eratw-next' in (p.casefold() for p in destination.resolve().parts):
+            raise AuthoringError('path', 'Internal metadata cannot be an export destination.')
+        report = validation.publication(self, entries)
+        report.require()
+        fd, name = tempfile.mkstemp(prefix='.eratw-export-', suffix='.tmp', dir=destination.parent)
         os.close(fd)
         temporary = Path(name)
         try:
@@ -286,4 +312,8 @@ class Workspace:
                 raise AuthoringError("exists", "Export destination appeared during publication.") from error
         finally:
             temporary.unlink(missing_ok=True)
-        return {"path": str(destination), "sha256": digest}
+        with destination.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+                raise AuthoringError('WRITE_CONFLICT', 'Export readback mismatch.')
+        report['writes'] = True
+        return {'path': str(destination), 'sha256': digest, 'writes': True, 'validation': report}

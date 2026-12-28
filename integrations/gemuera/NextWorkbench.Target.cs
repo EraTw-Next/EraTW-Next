@@ -24,11 +24,32 @@ public partial class NextWorkbench
             ? new(frame.SessionId, decision, personId, choice) : null;
     }
 
+    private (Button Button, PresentationWaitKey Wait, long Epoch, TargetIntent? Target, ConversationIntent? Talk)? _peoplePress;
+
+    private void BindPeoplePress(Button button, Action activate)
+    {
+        UiButtons.GuardPress(button, () =>
+        {
+            _peoplePress = _shown is { } shown && CurrentCommandWait() == KeyOf(shown) &&
+                PlayerGestureEpoch(shown) is long epoch
+                ? (button, KeyOf(shown), epoch, _shownTargetIntent, _shownConversation) : null;
+        }, () => { if (_peoplePress?.Button == button) _peoplePress = null; });
+        button.Pressed += () =>
+        {
+            var held = _peoplePress;
+            _peoplePress = null;
+            if (held is { } press && press.Button == button && _shown is { } shown &&
+                press.Wait == KeyOf(shown) && press.Wait == CurrentCommandWait() && press.Epoch == PlayerGestureEpoch(shown) &&
+                press.Target == _shownTargetIntent && press.Talk == _shownConversation)
+                activate();
+        };
+    }
+
     private void BuildTargetAction(HBoxContainer bar)
     {
         _confirmTarget = new Button { Name = "ConfirmWorldTarget", Text = "设为交互目标",
             Visible = false, Disabled = true };
-        _confirmTarget.Pressed += ConfirmWorldTarget;
+        BindPeoplePress(_confirmTarget, ConfirmWorldTarget);
         bar.AddChild(_confirmTarget);
         BuildConversationAction(bar);
     }
@@ -43,7 +64,7 @@ public partial class NextWorkbench
         bool lostTargetFocus = _shownTargetIntent is null && _confirmTarget.HasFocus();
         _confirmTarget.Visible = _shownTargetIntent is not null;
         if (lostTargetFocus && _worldPage == WorldPage.People && _worldHeading.IsVisibleInTree() &&
-            !ReadingHistory && !EditingPalette && !NativeSurfaceActive)
+            !ReadingHistory && !EditingPalette)
             _worldHeading.GrabFocus();
         _confirmTarget.Disabled = _shownTargetIntent is null || _shownTargetIntent.Decision == _submittedTarget?.Decision;
         _confirmTarget.AccessibilityDescription = _shownTargetIntent is null ? "" :
@@ -117,19 +138,19 @@ public partial class NextWorkbench
 
     private void ConfirmWorldTarget()
     {
-        if (_worldPage != WorldPage.People || _shownTargetIntent is not { } intent ||
-            _submittedTarget?.Decision == intent.Decision || NativeSurfaceActive || ReadingHistory || EditingPalette ||
+        if (PresentationOwnsInput || _worldPage != WorldPage.People || _shownTargetIntent is not { } intent ||
+            _submittedTarget?.Decision == intent.Decision || ReadingHistory || EditingPalette ||
             _closing || _transitioning) return;
 
         // A view row uses the observed person ID; it is never a transport
         // credential. A fresh, unique native choice with the same decision is.
         var latest = NextBridge.Latest;
         if (latest is null || BindObservedTarget(latest, _worldRoster?.InspectedId) != intent ||
-            !NextBridge.Choose(intent.Decision, intent.Choice.Value))
+            !DispatchChoice(latest, intent.Decision, intent.Choice.Value))
         {
             _shownTargetIntent = null;
             _confirmTarget.Disabled = true;
-            _worldStatus.Text = "目标未提交；请重新查看当前人物或使用原生菜单。";
+            _worldStatus.Text = "未选择目标，请在同场人物或行动列表中重新选择。";
             _worldHeading.GrabFocus();
             return;
         }

@@ -32,10 +32,11 @@ public partial class NextWorkbench
     private async Task<NativeFrame> SaveW1WorldAsync(NativeFrame before)
     {
         LeaveW1WorldForReading();
-        PressW1BoundChoice(before, "600");
+        await PressW1BoundChoiceAsync(before, "600");
         var saved = await WaitFor(f => f.SessionId == before.SessionId && f.RequestId != before.RequestId &&
             f.RequestId >= 0 && f.FunctionName == "MENU" && f.Receipt is { Value: "600", Outcome: "handled" });
         await WaitForPresentationAsync(saved);
+        EnsureW1Reading();
         AssertNative(saved.Region?.Current?.Room == 22 &&
             saved.Region.People.Any(p => p.IsTarget && p.Name == "Gardener"),
             "Original save did not follow the completed workbench trip.");
@@ -60,17 +61,15 @@ public partial class NextWorkbench
         PressW1Button(W1Button("WorldBack"));
         if (W1ObservedBackdrop)
         {
-            PressW1Button(W1Button("PaletteOpen"));
-            PressW1Button(W1Button("PaletteReduceMotion"));
-            PressW1Button(W1Button("PaletteApply"));
+            SetW1Motion(saved, true);
             AssertNative(ReduceMotion && NextBridge.Latest?.RequestId == saved.RequestId,
                 "Enabling reduced motion before travel changed native input.");
         }
-        EmueraThread.instance.Input("400", true);
+        await PressW1BoundChoiceAsync(_shown!, "400");
         var map = await WaitFor(f => f.SessionId == saved.SessionId && f.FunctionName == "COM400" &&
             f.Region?.Candidates.Any(c => c.Kind == "exit" && c.Value == "53") == true);
         await WaitForPresentationAsync(map);
-        PressW1Button(W1Button("WorldOpen"));
+        OpenW1Atlas();
         var lantern = map.Region!.Candidates.Single(c => c.Kind == "exit" && c.Value == "53");
         PressW1Button(W1Button($"List_native_{lantern.ChoiceIndex}"));
         await WaitForFreshW1TimedMapAsync(map);
@@ -78,23 +77,23 @@ public partial class NextWorkbench
         var encounter = await WaitFor(f => f.SessionId == saved.SessionId && f.Region?.Movement?.Progress == "in-progress");
         await WaitForPresentationAsync(encounter);
         AssertNative(encounter.Region?.Current?.Room == 22 &&
-            encounter.Region?.Movement?.Destination == 53 && !NextBridge.Choose(map.DecisionId!, "53"),
+            encounter.Region?.Movement?.Destination == 53 && W1Refuses(KeyOf(map), "53"),
             "Warm-load travel predicted arrival or accepted a repeated departure.");
-        PressW1BoundChoice(encounter, "1");
+        await PressW1BoundChoiceAsync(encounter, "1");
         var away = await WaitFor(f => f.SessionId == saved.SessionId && f.FunctionName == "MENU" &&
             f.Region?.Current?.Room == 53 && f.Region.Movement?.Progress == "arrived");
         await WaitForPresentationAsync(away);
         var awayArt = await RequireW1BackdropAsync(away, 192);
         if (awayArt is not null)
         {
-            AssertNative(_localBackdrop.SelfModulate.A == 1 &&
+            AssertNative(W1Scroll.W1Sky.SelfModulate.A == 1 &&
                 (FindChild("AtlasSceneImage", true, false) as TextureRect)?.SelfModulate.A == 1 &&
                 (FindChild("PeopleSceneImage", true, false) as TextureRect)?.SelfModulate.A == 1,
                 "Reduced motion did not show the new observed backdrop immediately.");
             GD.Print("ERATW_W1_BACKDROP_REDUCED:PASS newSceneImmediate=true");
         }
         var awayRegion = away.Region ?? throw new InvalidOperationException("Missing region after travel.");
-        AssertNative(_stageTitle.Text == "Lantern room" && awayRegion.Current!.Time != saved.Region!.Current!.Time,
+        AssertNative(W1Scroll.W1Location.Text == "Lantern room" && awayRegion.Current!.Time != saved.Region!.Current!.Time,
             "The warm-load test did not actually leave the saved world state.");
         ReturnW1ToAtlas(away);
         RequireW1SharedBackdrop("AtlasSceneImage", awayArt);
@@ -104,19 +103,20 @@ public partial class NextWorkbench
         AssertNative(_worldRoster.InspectedId == visitor.Id && NextBridge.Latest?.RequestId == away.RequestId,
             "The future person selection was not present before warm load.");
         LeaveW1WorldForReading();
-        var existingHost = _nativeMain;
-        PressW1BoundChoice(away, "601");
+        var existingHost = GetNode<EmueraMain>("SessionHost");
+        await PressW1BoundChoiceAsync(away, "601");
         var restored = await WaitFor(f => f.SessionId == saved.SessionId && f.RequestId != away.RequestId &&
             f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
         await WaitForPresentationAsync(restored);
         var restoredArt = await RequireW1BackdropAsync(restored, 256);
-        AssertNative(restoredArt is null || _localBackdrop.SelfModulate.A == 1,
+        AssertNative(restoredArt is null || W1Scroll.W1Sky.SelfModulate.A == 1,
             "Native LOAD replayed a travel reveal from a future place.");
-        AssertNative(ReferenceEquals(_nativeMain, existingHost) && restored.DecisionId != away.DecisionId &&
+        AssertNative(ReferenceEquals(GetNode<EmueraMain>("SessionHost"), existingHost) &&
+            restored.DecisionId != away.DecisionId &&
             W1ObservedSnapshot(restored, includeIdentity: false) == W1ObservedSnapshot(saved, includeIdentity: false) &&
             restored.Region!.Movement is null && restored.Region.Action is null &&
-            _stageTitle.Text == "Riverside" && bytes.SequenceEqual(SaveDigests()) &&
-            !NextBridge.Choose(away.DecisionId!, "300"),
+            W1Scroll.W1Location.Text == "Riverside" && bytes.SequenceEqual(SaveDigests()) &&
+            W1Refuses(KeyOf(away), "300"),
             "Warm load failed to discard the future state, preserve the native save or reject old input.");
         ReturnW1ToPeople(restored);
         RequireW1SharedBackdrop("PeopleSceneImage", restoredArt);
@@ -130,6 +130,11 @@ public partial class NextWorkbench
             "Warm load revived an obsolete recent-conversation shortcut.");
         PressW1Button(W1Button("WorldBack"));
         RequireW1SharedBackdrop("AtlasSceneImage", restoredArt);
+        if (W1ObservedBackdrop)
+        {
+            LeaveW1WorldForReading();
+            SetW1Motion(restored, false);
+        }
         GD.Print("ERATW_W1_WARM_RESTORE:PASS sameHost=true sameSession=true newDecision=true " +
             "rewoundPositionAndPeople=true saveBytes=true oldDecisionRefused=true");
     }
@@ -142,27 +147,34 @@ public partial class NextWorkbench
             var fresh = await WaitFor(f => f.FunctionName == "MENU" && f.Region?.Current?.Room == 53 &&
                 f.RequestId >= 0);
             await WaitForPresentationAsync(fresh);
+            EnsureW1Reading();
             AssertNative(GetWindow().Size == new Vector2I(1280, 720) &&
-                GetViewportRect().Size == new Vector2(1280, 720),
+                GetViewportRect().Size == new Vector2(1280, 720) && W1Scroll.Size == (Vector2)ModernCanvasSize &&
+                W1InView(W1Scroll),
                 $"Native relaunch changed the requested size: root={GetWindow().Size}, viewport={GetViewportRect().Size}");
             GD.Print($"ERATW_W1_WINDOW:PASS root={GetWindow().Size} viewport={GetViewportRect().Size}");
             AssertNative(fresh.Region!.People.Any(p => p.IsTarget && p.Index == 0) &&
-                fresh.Region.Movement is null && fresh.Region.Action is null && _stageTitle.Text == "Lantern room",
+                fresh.Region.Movement is null && fresh.Region.Action is null && W1Scroll.W1Location.Text == "Lantern room",
                 "Second process did not open the original fresh-game menu.");
             var initialArt = await RequireW1BackdropAsync(fresh, 192);
-            AssertNative(initialArt is null || (!ReduceMotion && _localBackdrop.SelfModulate.A == 1),
+            AssertNative(initialArt is null || (!ReduceMotion && W1Scroll.W1Sky.SelfModulate.A == 1),
                 "A fresh launch was treated as travel, or test motion leaked across processes.");
-            PressW1Button(_worldOpen);
+            OpenW1Atlas();
             LeaveW1WorldForReading();
-            AssertNative(!NextBridge.Choose(oldDecision, "300"), "A previous process's decision could be submitted.");
-            PressW1BoundChoice(fresh, "601");
+            AssertNative(!string.IsNullOrWhiteSpace(oldDecision) && fresh.DecisionId != oldDecision &&
+                W1Refuses(KeyOf(fresh) with { Decision = oldDecision }, "300") &&
+                !NativeDecision.Allows(fresh, oldDecision, "300"),
+                "A previous process's decision could be submitted.");
+            await PressW1BoundChoiceAsync(fresh, "601");
             var restored = await WaitFor(f => f.SessionId == fresh.SessionId && f.RequestId >= 0 &&
                 f.RequestId != fresh.RequestId && f.FunctionName == "MENU" && f.Region?.Current?.Room == 22);
             await WaitForPresentationAsync(restored);
             var restoredArt = await RequireW1BackdropAsync(restored, 256);
-            AssertNative(restoredArt is null || _localBackdrop.SelfModulate.A == 1,
-                "Cold native LOAD was treated as travel despite no arrival.");
-            AssertNative(restored.Region!.Movement is null && restored.Region.Action is null && _stageTitle.Text == "Riverside",
+            AssertNative(restoredArt is null || W1Scroll.W1Sky.SelfModulate.A == 1,
+                "Cold LOAD was treated as travel despite no arrival.");
+            AssertNative(restored.LoadEpoch != fresh.LoadEpoch && restored.DecisionId != fresh.DecisionId &&
+                W1Refuses(KeyOf(fresh), "601") && restored.Region!.Movement is null &&
+                restored.Region.Action is null && W1Scroll.W1Location.Text == "Riverside",
                 "Native load retained a previous action fact or scene title.");
             ReturnW1ToAtlas(restored);
             AssertNative(_worldAtlas is { Visible: true } atlas &&
@@ -174,7 +186,7 @@ public partial class NextWorkbench
             if (W1ObservedBackdrop) GD.Print("ERATW_W1_BACKDROP_RESTORE:PASS newlyObserved=true");
             AssertNative(FindChild("RecentConversationHistory", true, false) is not Button { Visible: true },
                 "A cold load revived a previous process's conversation bookmark.");
-            var target = restored.Region.People.Single(p => p.IsTarget);
+            var target = restored.Region!.People.Single(p => p.IsTarget);
             RequireW1Portrait(false, restored);
             PressW1Button(_worldRoster!.Entry(target.Id));
             RequireW1Portrait(true, restored);
@@ -189,6 +201,8 @@ public partial class NextWorkbench
                 NextBridge.Latest?.RequestId == restored.RequestId,
                 "Cold restore did not display the new session's native relationship values.");
             RequireW1UnattributedPersonOutput(restored);
+            LeaveW1WorldForReading();
+            VerifyW1PersonText(restored);
             GD.Print("ERATW_W1_PERSON_OUTPUT_RESTORE:PASS nativeText=true noAttribution=true");
             GD.Print("ERATW_W1_RESTORED:" + W1ObservedSnapshot(restored));
             await CloseAsync(0);

@@ -73,7 +73,7 @@ public partial class NextWorkbench
             {
                 if (ShownModChoice(observed, step.Choice) is not { } displayed) return "画面或输入权已变化，请刷新。";
                 var shown = _shown!;
-                DispatchScroll(shown, displayed, confirmation: ScrollView.IsNativeConfirmation(shown));
+                DispatchScroll(shown, displayed, answerCard: ScrollView.IsNativeConfirmation(shown));
                 return _submittedRevision == observed.Revision ? "" : "原生输入未受理，请刷新。";
             }));
         }

@@ -184,6 +184,13 @@ public partial class NextWorkbench
                 cache.Decodes == 2 && cache.Uploads == 2, "Same-name replacement reused stale image.");
             using (var actual = changed!.GetImage())
                 AssertNative(actual.GetData().SequenceEqual(raw), "Replacement was not displayed exactly.");
+            long freed = cache.ReclaimableBytes(changed);
+            AssertNative(freed > 0 && cache.TryClearIdle(changed) && cache.WarmBytes == 0 &&
+                cache.TextureBytes == raw.Length && cache.ReclaimableBytes(changed) == 0 &&
+                GodotObject.IsInstanceValid(changed) && !GodotObject.IsInstanceValid(first),
+                "Idle cache clear disposed the displayed texture or retained an unused entry.");
+            AssertNative(ReferenceEquals(await Demand(cache, 20, a), changed) && cache.Uploads == 2,
+                "Cache clear evicted the displayed texture.");
             File.Delete(a);
             AssertNative(await Demand(cache, 21, a) is null, "Missing source reused a hot image.");
             File.WriteAllBytes(a, new byte[] { 1, 2, 3, 4 });
@@ -194,6 +201,7 @@ public partial class NextWorkbench
             try
             {
                 warm.Prefetch(22, b);
+                AssertNative(!warm.TryClearIdle(null), "Cache clear crossed a pending prediction.");
                 await Drain(warm);
                 AssertNative(warm.Decodes == 1 && warm.Uploads == 0, "Prefetch rendered a destination.");
                 AssertNative(await Demand(warm, 23, b) is not null && warm.WarmHits == 1 && warm.Uploads == 1,

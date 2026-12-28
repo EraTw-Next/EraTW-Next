@@ -31,6 +31,39 @@ def identity(row):
     return row['path'], row['line']
 
 
+AUNN_BOOK = 'ERB/口上・メッセージ関連/個人口上/120 Aunn [あうん]/阿吽海外版/'
+AUNN_COM = AUNN_BOOK + 'M_KOJO_K120_日常系コマンド.ERB'
+AUNN_MENU = AUNN_BOOK + 'M_KOJO_K120_イベント.ERB'
+AUNN_PARENT = 'm_kojo_egg_message_com_k120_300'
+
+
+def aunn_com300_sources(files, digests, symbols):
+    """D6 source admissions, not a bypass of package linking or dependency checks.
+
+    Both original intervals travel together. Keep original source ranges; only
+    these two exact D6 exclusions can be discharged, never a coincident W1 veto.
+    """
+    # EDGE_VERIFY: Once full_inventory consumes this pair, require both linked pages in the real package.
+    from .kojo_finish_b import pregnancy_reads
+    from .terms import Call
+    if (digests.get(AUNN_COM) != '095b051bcaad26fc70e926fc1e89566f8a7c361f225f3d0696349caca5408f1b'
+            or not symbols or not symbols.game or symbols.system_no_target is not False or not pregnancy_reads(symbols)):
+        return {}
+    selector = [u for u in files.get(AUNN_MENU, ()) if u.name == 'm_kojo_k120_1']
+    if len(selector) != 1 or selector_routes(selector[0]) != {(1, '_egg')}:
+        return {}
+    pair = [u for u in files.get(AUNN_COM, ()) if u.name in (AUNN_PARENT, AUNN_PARENT + '_1')]
+    if ([(u.name, u.header.line) for u in pair] != [(AUNN_PARENT, 17), (AUNN_PARENT + '_1', 24)]
+            or any(u.issues or not u.ops or u.params or u.method for u in pair)
+            or not any(o.at.line == 21 and o.kind == 'call' and o.value == Call(pair[1].name, ())
+                       for o in pair[0].ops)
+            or not any(o.at.line == 7791 and o.kind == 'return' and o.value == 1 for o in pair[1].ops)):
+        return {}
+    return {(AUNN_COM, u.header.line, end, fid):
+            ('kojo', 120, '阿吽海外版', 'event', u.source_name, '')
+            for u, end, fid in zip(pair, (23, 7795), ('D6:120', 'D6:121'))}
+
+
 def _owner(row):
     return row['actor'], row['author']
 

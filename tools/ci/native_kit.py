@@ -10,7 +10,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import zipfile
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.modern_entry import ALIASES, verify_modern_entries
 
 
 def pack(output: Path, roots: dict[str, list[Path]]) -> dict:
@@ -43,9 +48,15 @@ def main():
     p.add_argument("upstream", type=Path)
     p.add_argument("output", type=Path)
     a = p.parse_args()
-    a.output.mkdir(parents=True, exist_ok=True)
     upstream = a.upstream.resolve()
+    verify_modern_entries(upstream)
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=upstream).decode().split("\0")
+    # Only tracked upstream paths enter the archive. An untracked replacement
+    # can pass the workspace check but leave the extracted project incomplete.
+    required = {"project.godot", *(alias.removeprefix("res://") for alias in ALIASES)}
+    if not required.issubset(tracked):
+        raise ValueError("Missing tracked modern kit entry")
+    a.output.mkdir(parents=True, exist_ok=True)
     allowed = {".cs", ".csproj", ".props", ".targets", ".gd", ".tscn", ".godot",
                ".gdshader", ".cfg", ".toml", ".json", ".xml", ".md", ".tres", ".svg", ".png"}
     with zipfile.ZipFile(a.output / "native-source.zip", "w", zipfile.ZIP_DEFLATED) as archive:

@@ -62,6 +62,18 @@ internal sealed class BackdropWorkingSet
     internal long WarmBytes => _warm.Bytes;
     internal long TextureBytes => _hot.Bytes;
 
+    // Main-thread only. The decoder owns warm entries until its result has been consumed.
+    internal long ReclaimableBytes(Texture2D? displayed) =>
+        _stopped || !Idle ? 0 : _warm.Bytes + _hot.BytesExcept(displayed);
+
+    internal bool TryClearIdle(Texture2D? displayed)
+    {
+        if (ReclaimableBytes(displayed) == 0) return false;
+        _warm.Clear();
+        _hot.Clear(displayed);
+        return true;
+    }
+
     internal void Request(Work work)
     {
         if (_stopped) return;
@@ -263,10 +275,29 @@ internal sealed class BackdropWorkingSet
             _entries.Add(key, _lru.AddLast(new Entry(key, value, bytes)));
             Bytes += bytes; return true;
         }
-        internal void Clear()
+        internal long BytesExcept(object? retained)
         {
-            foreach (var item in _lru) item.Value.Dispose();
-            _entries.Clear(); _lru.Clear(); Bytes = 0;
+            long bytes = Bytes;
+            foreach (var entry in _lru)
+                if (ReferenceEquals(entry.Value, retained)) bytes -= entry.Bytes;
+            return bytes;
+        }
+        internal void Clear(object? retained = null)
+        {
+            var node = _lru.First;
+            while (node != null)
+            {
+                var next = node.Next;
+                var entry = node.Value;
+                if (!ReferenceEquals(entry.Value, retained))
+                {
+                    _lru.Remove(node);
+                    _entries.Remove(entry.Key);
+                    Bytes -= entry.Bytes;
+                    entry.Value.Dispose();
+                }
+                node = next;
+            }
         }
     }
 }

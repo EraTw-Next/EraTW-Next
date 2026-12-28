@@ -1,0 +1,111 @@
+import os
+import sys
+from functools import lru_cache
+from pathlib import Path
+
+import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.n01 import binary_pack as bp, terms as t
+from tools.n01.compiler import Op, Span, Unit
+from tools.n01.kojo_core import CoreLoweringError, Interact, lower_unit, lower_expr
+from tools.n01.symbols import Symbols, Shared
+from tools.n01.w3_boot22_io_gfx import METHODS, SOURCES, SPRITES, descriptors, statement
+
+ROOT = Path(os.environ.get('PA_SOURCE', r'D:\AI_studio\ERATW-NEXT\eraTW4.981-261127-SHISHASOSEI-ref'))
+
+@lru_cache(None)
+def source(tail):
+    path = next(p for p in SOURCES if p.endswith('/'+tail))
+    if not ROOT.is_dir(): pytest.skip('requires the 4.981 source named by PA_SOURCE')
+    raw = (ROOT/path).read_bytes()
+    return path, raw, raw.splitlines(keepends=True)
+
+def original(file, row, s=None, *, line=None, release=True, author=False, spell_columns=None):
+    p,raw,ls = source(file)
+    start = sum(map(len,ls[:row-1])); end = start + len(ls[row-1].rstrip(b'\r\n'))
+    return statement(p, raw, Span(row,start,end), line if line is not None else ls[row-1].decode().strip(),
+                     s or sym(), author=author, method=False, release=release, spell_columns=spell_columns)
+
+def sym(**kw):
+    return Symbols(native=True, game=True, engine_ordered=True, macro_names=set(),
+                   builtins=frozenset(METHODS | {'TOSTR','COLOR_FROMRGB','GETANIMETIMER','GETKEYTRIGGERED','STRLENS','ERDNAME'}), **kw)
+
+def test_release_debug_does_not_read_args_and_cancel_is_a_real_focused_wait():
+    p, _, lines = source('COMMON_J.ERB')
+    row = next(r for r in SOURCES[p][1] if 'DEBUGPRINTFORML' in lines[r-1].decode().upper())
+    assert original('COMMON_J.ERB',row) == ()
+    assert original('COMMON_J.ERB',row,release=False) is None
+    assert original('COMMON_J.ERB',row,author=True) is None
+    wait, = original('DEBUG_MENU.ERB',1151)
+    after = Op('return',0,wait.at)
+    unit = Unit('cancel',wait.at,(wait,after),(),source_name='cancel')
+    program = lower_unit(unit)
+    pending, = [n.value for n in program.nodes if isinstance(n.value, Interact)]
+    assert (pending.kind,pending.timing,pending.default_value.value,pending.options) == (3,0,-1,())
+    assert original('DEBUG_MENU.ERB',1151,line='TWAIT 1500, 1') is None
+
+def test_original_presentations_require_the_right_sites_and_live_queries():
+    from tools.n01.w3_batch_caps_funcs import BATCH
+    from unittest.mock import patch
+    with patch.dict(BATCH), patch.dict(bp._EFFECTS), patch.dict(bp._PURE):
+        descriptors(bp._EFFECTS,bp._PURE)
+        for f,row,kind in [('SEX_TATTOO.ERB',741,'center'),('MISC.ERB',183,'right'),('MISC.ERB',199,'left'),
+                           ('TUTORIAL.ERB',901,'resetbg'),('开锁系统.ERB',230,'clearbox')]:
+            op, = original(f,row)
+            grants,_ = bp.native_policy({op.kind})
+            unit=Unit('show',op.at,(op,Op('return',0,op.at)),(),source_name='show')
+            assert lower_unit(unit,bindings=grants).nodes[0].value.capability == grants[0].id
+            assert (grants[0].name,grants[0].mode,grants[0].result)==('host.boot22.'+kind,6,0)
+        timer, = bp.native_policy({'GETANIMETIMER'})[0]
+        assert (timer.mode,lower_expr(t.Builtin(timer.name,()),bindings=(timer,)).tag)==(1,7)
+        with pytest.raises((CoreLoweringError,ValueError)):
+            bp.native_policy({'GETKEYTRIGGERED'})
+        rgb, = original('SHOW_PANTIES.ERB',114,sym(private=dict.fromkeys(('RED','GREEN','BLUE'),1)))
+        assert rgb.value == t.Builtin('COLOR_FROMRGB',tuple(t.Slot(k,(0,)) for k in ('RED','GREEN','BLUE')))
+
+def test_original_fixed_width_and_integer_magnitude_render_in_order():
+    ops = original('DRUG_MENU.ERB',290)
+    assert [o.kind for o in ops] == ['format','newline']
+    assert [p for p in ops[0].value.fragments if type(p) is int]==[10000,2000,8000]
+    amount, _ = original('MEDICAL_BILLS.ERB',85)
+    assert amount.value.fragments[-1].args[1] == 1000
+    val = original('COMMON.ERB',4050)[0].value.value
+    assert val.fragments == (t.Builtin('format.integer',(t.Slot('ARG',(0,)),t.Choice(t.Slot('ARG',(1,)),0,5),0)),
+                             t.Slot('LOCALS',(0,)))
+
+    methods=frozenset({'三桁区切','金額表示'})
+    casino=sym(methods=methods,text_methods=methods,shared={'CM_LIMIT': Shared('CM_LIMIT','int',1,True,0,1)})
+    rendered = original('CASINO.ERB',14,casino)[0].value
+    left,right = rendered.fragments
+    assert left.args[1].args[1].args[0].name=='三桁区切' and right.args[0].name=='金額表示'
+    from hashlib import sha256
+    path='CSV/M_SPELL@2.csv'; column=(path,sha256((ROOT/path).read_bytes()).hexdigest())
+    table=sym(shared={'M_SPELL':Shared('M_SPELL','int',100,True,0,1,second=3)})
+    assert original('魔法相关函数.ERB',122,table,spell_columns=('CSV/M_SPELL@1.csv',column[1])) is None
+    show=original('魔法相关函数.ERB',122,table,spell_columns=column)[0]
+    quantity, = [v for v in show.value.fragments if isinstance(v,t.PaddedInteger) and isinstance(v.value,t.Slot) and v.value.bank=='M_SPELL']
+    assert quantity.width == 3 and quantity.value.indices[1] == 0 and 'ARG' in str(quantity.value.indices[0])
+
+def test_method_statements_use_the_original_result_type_and_reject_mutating_overload():
+    sprite, = original('GET_BODY_SETS.ERB',113)
+    assert sprite.value == t.Store(t.Slot('RESULT',(0,)),t.Builtin('SPRITECREATED',(t.Literal('bodyGraph_X'),)))
+    audio, = original('音乐播放.ERB',469)
+    assert audio.value.dest == sprite.value.dest and audio.value.value.name=='GETSOUNDORBGMINFO'
+    assert original('音乐播放.ERB',469,line='GETSOUNDORBGMINFO -1') is None
+    pop, = original('PRINT_STATE_BODYGRAPH.ERB',102)
+    assert pop.value == t.TextStore(t.Slot('RESULTS',(0,)),t.Builtin('HTML_POPPRINTINGSTR',()))
+
+def test_sprite_disposal_preserves_form_and_uses_only_the_authored_resource_family():
+    s = sym(private={'CHARACTER':1,'INDEX':1})
+    op, = original('CHILD_ACTOR_APPEARANCE.ERB',206,s)
+    assert op.kind=='store' and op.value.dest == t.Slot('RESULT',(0,))
+    expr=op.value.value
+    assert expr.name=='qol.w52.boot22_sprite.child'
+    assert expr.args[0].fragments==('mob_appearance_',t.Slot('CHARACTER',(0,)),'_',t.Slot('INDEX',(0,)))
+    for f,row,owner in [('モブ子表示.ERB',159,'mob'),('モブ店員関連.ERB',568,'shop'),('DAIRICN_PLAYER_SPRITE.ERB',70,'cache')]:
+        s2=sym(private={'角色番号':1,'番号':1,'L_MODES':2,'L_MODE':1,'L_CLOTHS':2,'L_CLOTH':1,'L_IDX':1},
+               private_text={'L_MODES':'L_MODES','L_CLOTHS':'L_CLOTHS'})
+        actual=original(f,row,s2)[0]
+        assert actual.value.value.name=='qol.w52.boot22_sprite.'+owner
+    assert original('CHILD_ACTOR_APPEARANCE.ERB',208,s) is None
+    assert original('CHILD_ACTOR_APPEARANCE.ERB',206,s,line='SPRITEDISPOSE @"{RAND:9}"') is None

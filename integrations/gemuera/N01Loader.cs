@@ -10,14 +10,34 @@ using MinorShift.Emuera.GameData.Variable;
 using MinorShift.Emuera.GameProc.Function;
 using MinorShift.Emuera.Sub;
 using J = System.Text.Json.JsonElement;
+using Host = EraTW.Next.GEmuera;
+using Core = EraTW.Next.KojoCore;
 
 public partial class NextWorkbench
 {
+    internal static void ReturnBinary()
+    {
+        var tree = (Godot.SceneTree)Godot.Engine.GetMainLoop();
+        if (tree.CurrentScene is NextWorkbench workbench) _ = workbench.CloseAsync(0);
+        else tree.Quit(0);
+    }
+
     internal static void RejectN01()
     {
         var tree = (Godot.SceneTree)Godot.Engine.GetMainLoop();
-        if (tree.CurrentScene is NextWorkbench workbench) _ = workbench.CloseAsync(2);
-        else tree.Quit(2);
+        int code = MinorShift.Emuera.GameProc.ErbLoader.BinarySelected ? 1 : 2;
+        if (tree.CurrentScene is NextWorkbench workbench) _ = workbench.CloseAsync(code);
+        else tree.Quit(code);
+    }
+}
+
+namespace MinorShift.Emuera.GameView
+{
+    internal sealed partial class EmueraConsole
+    {
+        // The Kojo mailbox bypasses EmueraConsole's keyboard input handler.
+        internal bool NextButtonAccepts(long request, long value) => NextAccepts(request) &&
+            inputReq.InputType == GameProc.InputType.IntButton && CurrentGenerationButtonAcceptsInt(value);
     }
 }
 
@@ -28,6 +48,16 @@ namespace MinorShift.Emuera.GameProc.Function
         // Bound IR only: do not register a command or change SET for other assignments.
         internal static FunctionIdentifier N01FixedUpdate(OperatorCode op) =>
             new("SET", FunctionCode.SET, new FixedUpdateInstruction(op), METHOD_SAFE);
+
+        // Installed on host system labels only. Never registered as a script command.
+        internal static FunctionIdentifier N01Scene(Host.KojoRoute route) =>
+            new("CALL", FunctionCode.CALL, new SceneInstruction(route), FLOW_CONTROL);
+
+        private sealed class SceneInstruction(Host.KojoRoute route) : AbstractInstruction
+        {
+            public override void DoInstruction(ExpressionMediator exm, InstructionLine func, ProcessState state) =>
+                GlobalStatic.Process.NextEnterScene(state, func, route);
+        }
 
         private sealed class FixedUpdateInstruction(OperatorCode op) : AbstractInstruction
         {
@@ -72,7 +102,841 @@ namespace MinorShift.Emuera.GameProc
         private static readonly string PackPath = Environment.GetEnvironmentVariable("ERATW_N01_PACK");
         private static readonly string PackHash = Environment.GetEnvironmentVariable("ERATW_N01_SHA256");
         private static readonly string KojoPair = Environment.GetEnvironmentVariable("ERATW_N01_KOJO_PAIR");
-        internal static bool N01Selected => PackPath != null || PackHash != null || KojoPair != null;
+        private static readonly string Wire = Environment.GetEnvironmentVariable("ERATW_N01_IDENTITY");
+        internal static bool BinarySelected => Wire != null || PackPath?.EndsWith(".etw", StringComparison.OrdinalIgnoreCase) == true;
+        internal static bool N01Selected => BinarySelected || PackPath != null || PackHash != null || KojoPair != null;
+        private static Host.PackageReader reader;
+        private static Host.PackageSession package;
+        private static Host.CompatDispatch binaryServices;
+        private static string binaryDlcTable;
+        private static bool installed;
+        internal static InstructionLine BinaryFence { get; private set; }
+        internal static Host.PackageIdentity BinaryIdentity => reader?.Identity;
+        internal static byte[] BinaryGrantDigest { get; private set; }
+
+        private static Host.F002CharacterArtAdapter art;
+
+        private static bool ApproveBinary(EraTW.Next.KojoCore.Binding b, string name, EraTW.Next.KojoCore.Signature sig) =>
+            Boot22Allows(b, name, sig) || W3BatchAllows(b, name, sig) || Host.CompatDispatch.Authorize(b, name, sig) ||
+            b is { Mode: 6, Scope: 1, Permission: 4, Owner: 0, Limit: 0 } && b.SignatureId == sig.Id &&
+            sig is { Role: 8, Result: 0 } && (name == "aa.show" && sig.Parameters is [2] ||
+            name == "aa.close" && sig.Parameters.IsEmpty);
+
+        // The authority is the live mount + native root, never a grant or a
+        // package argument. Only a fresh tail can be renamed, copied or removed.
+        private sealed class BinarySystem(Process process) : Host.ISystemGate
+        {
+            private CharacterData tail, backup, destination;
+            private object owner;
+            private long number;
+            private int slot;
+            private bool creating;
+            private sealed record Mob(int Actor, long No, CharacterData Character, CharacterData Master, byte[] Data);
+            private Mob mob;
+            private sealed record Rebuild(object Activation, int Actor, CharacterData Before, CharacterData Master);
+            private Rebuild rebuild;
+            private bool pendingDrop, restoringCsv;
+
+            private static bool PlainMob(int index) => Field("CA_ENTITY_UID", index, 0) == 0 &&
+                Field("CA_ENTITY_WORLD", index, 0) == 0 && Field("CA_ENTITY_TOKEN", index, 0) == 0;
+
+            private int CurrentMob()
+            {
+                var vm = GlobalStatic.VEvaluator;
+                int actor = NextMobIdentity();
+                if (!process.NextMobRoot() || actor < 1 || vm.CHARANUM > 300 || vm.MASTER < 0 ||
+                    vm.MASTER >= vm.CHARANUM || !PlainMob(actor)) throw new Core.CoreException("CAPABILITY_DENIED");
+                return actor;
+            }
+
+            // DELCHARA would dispose the previous occupant. Stage the exact tail
+            // instead and run E's ADDCHARA only in the same generator activation.
+            private void RebuildMob(bool add, object activation, long argument)
+            {
+                var vm = GlobalStatic.VEvaluator;
+                var list = vm.VariableData.CharacterList;
+                int actor = CurrentMob();
+                if (argument != actor || actor != list.Count - 1 || list[actor].NO != actor ||
+                    Field("CA_ENABLED", 0) != 0 || tail != null || restoringCsv || pendingDrop ||
+                    vm.ExistCsv(actor, false) != 1 || mob != null && RequireMob(false).Actor != actor)
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                var master = list[(int)vm.MASTER];
+                if (!add)
+                {
+                    if (rebuild != null) throw new Core.CoreException("CAPABILITY_DENIED");
+                    rebuild = new(activation, actor, list[actor], master);
+                    return;
+                }
+                if (rebuild is not { } old || !ReferenceEquals(old.Activation, activation) || old.Actor != actor ||
+                    !ReferenceEquals(old.Before, list[actor]) || !ReferenceEquals(old.Master, master))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                rebuild = null;
+                list.RemoveAt(actor);
+                try
+                {
+                    vm.AddCharacter(actor);
+                    if (list.Count != actor + 1 || list[actor].NO != old.Before.NO || CurrentMob() != actor ||
+                        !ReferenceEquals(list[(int)vm.MASTER], master)) throw new Core.CoreException("HOST_FAULT");
+                    // Keep the previous SAVECHARA bytes; only the live identity changes.
+                    if (mob != null) mob = mob with { Character = list[actor] };
+                }
+                catch
+                {
+                    if (list.Count == actor + 1) vm.DelCharacter(actor);
+                    list.Add(old.Before);
+                    throw;
+                }
+                old.Before.Dispose();
+            }
+
+            public void SnapshotMob()
+            {
+                if (tail != null || pendingDrop || restoringCsv || rebuild != null) throw new Core.CoreException("CAPABILITY_DENIED");
+                mob = null;
+                int actor = CurrentMob();
+                var vm = GlobalStatic.VEvaluator;
+                var list = vm.VariableData.CharacterList;
+                var character = list[actor];
+                // Only E's saved fields survive a SAVECHARA/LOADCHARA round trip.
+                // The logical TEMP_MOB slot never resolves a player file.
+                using var stream = new MemoryStream();
+                using (var writer = new EraBinaryDataWriter(stream))
+                {
+                    writer.WriteHeader();
+                    character.SaveToStreamBinary(writer, vm.VariableData);
+                    writer.WriteEOF();
+                }
+                mob = new(actor, character.NO, character, list[(int)vm.MASTER], stream.ToArray());
+            }
+
+            private Mob RequireMob(bool csv)
+            {
+                var vm = GlobalStatic.VEvaluator;
+                var list = vm.VariableData.CharacterList;
+                if (mob is not { } saved || saved.Actor != CurrentMob() || saved.No != list[saved.Actor].NO ||
+                    !ReferenceEquals(list[saved.Actor], saved.Character) || !ReferenceEquals(list[(int)vm.MASTER], saved.Master) ||
+                    (Field("CA_ENABLED", 0) != 0) != csv || tail != null || restoringCsv ||
+                    (csv ? list.Count >= 300 || vm.TARGET == list.Count || vm.ASSI == list.Count : saved.Actor != list.Count - 1))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                return saved;
+            }
+
+            public void RestoreMob(bool csv)
+            {
+                if (pendingDrop == csv) throw new Core.CoreException("CAPABILITY_DENIED");
+                pendingDrop = false;
+                var saved = RequireMob(csv);
+                mob = null; // An aborted transfer cannot be replayed.
+                var vm = GlobalStatic.VEvaluator;
+                var list = vm.VariableData.CharacterList;
+                vm.RESULT = 0;
+                using var stream = new MemoryStream(saved.Data, writable: false);
+                using var reader = EraBinaryDataReader.CreateReader(stream) ?? throw new Core.CoreException("HOST_FAULT");
+                var restored = new CharacterData(GlobalStatic.ConstantData, vm.VariableData);
+                int before = list.Count;
+                try
+                {
+                    restored.LoadFromStreamBinary(reader);
+                    if (restored.NO != saved.No) throw new Core.CoreException("CAPABILITY_DENIED");
+                    // :121 is staged until its adjacent :122. Detach without
+                    // disposing the old tail until the replacement is proven.
+                    if (!csv) list.RemoveAt(saved.Actor);
+                    slot = list.Count;
+                    list.Add(restored);
+                    if (!PlainMob(slot) || list.Count != slot + 1 || (!csv && NextMobIdentity() != slot))
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                }
+                catch
+                {
+                    if (ReferenceEquals(list[^1], restored)) list.RemoveAt(list.Count - 1);
+                    if (!csv && list.Count == before - 1) list.Add(saved.Character);
+                    restored.Dispose();
+                    throw;
+                }
+                if (csv)
+                {
+                    mob = saved;
+                    tail = restored;
+                    number = saved.No;
+                    creating = false;
+                    restoringCsv = true;
+                }
+                else
+                {
+                    saved.Character.Dispose();
+                    mob = saved with { Character = restored };
+                }
+                vm.RESULT = 1;
+            }
+
+            public void ConsumeLoad(Host.KojoSession session)
+            {
+                if (tail != null || pendingDrop || restoringCsv || !ReferenceEquals(GlobalStatic.Process, process))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                process.NextConsumeLoad(session);
+            }
+
+            public void RequireRoot(Host.KojoSession session, Host.PackageSession mounted, Host.PackageKey root, bool dispatch)
+            {
+                if (!installed || !ReferenceEquals(mounted, package) || reader?.Identity != mounted.Identity ||
+                    !Host.NativeN01CheckpointIdentity.Loaded() || GlobalStatic.Process is not { } live ||
+                    !ReferenceEquals(live, process) || !live.NextSystemRoot(session, this, root))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                if (dispatch && (tail != null || restoringCsv || pendingDrop || rebuild != null || !live.NextDispatchAllowed))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                if (tail != null)
+                {
+                    RequireTail();
+                    if (creating && number > 0 && CompletedEntity()) FinishTail(false);
+                }
+            }
+
+            private static long Field(string name, params long[] indices)
+            {
+                if (!BinaryGlobals.TryGetValue(name, out var token) ||
+                    token != GlobalStatic.IdentifierDictionary.GetVariableToken(name, null, false))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                token.CheckElement(indices);
+                return token.GetIntValue(GlobalStatic.EMediator, indices);
+            }
+
+            private bool CompletedEntity()
+            {
+                long uid = Field("CA_ENTITY_UID", slot, 0);
+                if (number <= 0 || tail.NO != number || Field("CA_ENABLED", 0) == 0 ||
+                    uid is <= 0 or > 20000 || uid > Field("CA_COUNT", 0) ||
+                    Field("CA_WORLD_TOKEN", 0) <= 0 || Field("CA_RECORD", uid, 16) <= 0 ||
+                    Field("CA_RECORD", uid, 12) == 0 || Field("CA_RECORD", uid, 0) != 4 ||
+                    Field("CA_ENTITY_WORLD", slot, 0) != Field("CA_WORLD_TOKEN", 0) ||
+                    Field("CA_ENTITY_TOKEN", slot, 0) != Field("CA_RECORD", uid, 16)) return false;
+                for (int i = 0; i < slot; ++i) if (Field("CA_ENTITY_UID", i, 0) == uid) return false;
+                return true;
+            }
+
+            private void RequireTail()
+            {
+                var list = GlobalStatic.VEvaluator.VariableData.CharacterList;
+                if (tail == null || list.Count != slot + 1 || !ReferenceEquals(list[slot], tail))
+                    throw new Core.CoreException("HOST_FAULT");
+            }
+
+            private void FinishTail(bool rollback)
+            {
+                RequireTail();
+                var evaluator = GlobalStatic.VEvaluator;
+                try
+                {
+                    if (rollback && backup != null) backup.CopyTo(destination, evaluator.VariableData);
+                }
+                finally
+                {
+                    if (rollback || !creating) evaluator.DelCharacter(slot);
+                    backup?.Dispose();
+                    backup = destination = tail = null;
+                    owner = null;
+                }
+                if (evaluator.CHARANUM != slot + (creating && !rollback ? 1 : 0))
+                    throw new Core.CoreException("HOST_FAULT");
+            }
+
+            public void Boundary(byte state, uint waitId = 0)
+            {
+                if (state != 1)
+                {
+                    mob = null;
+                    process.NextEndSystemSave(state == 2);
+                }
+                if (rebuild != null)
+                {
+                    rebuild = null; // No list mutation until the matching ADDCHARA.
+                    if (state != 3) throw new Core.CoreException("CAPABILITY_DENIED");
+                }
+                if (pendingDrop)
+                {
+                    if (state == 1 && waitId == Host.RestoreSite.MobWait) return;
+                    pendingDrop = false;
+                    if (state != 3) throw new Core.CoreException("CAPABILITY_DENIED");
+                }
+                if (restoringCsv)
+                {
+                    restoringCsv = false;
+                    if (tail == null) FinishMobCopy(rollback: true);
+                    else FinishTail(true);
+                    if (state != 3) throw new Core.CoreException("CAPABILITY_DENIED");
+                    return;
+                }
+                if (tail == null) return;
+                RequireTail();
+                if (state != 3 && creating && CompletedEntity()) FinishTail(false);
+                else
+                {
+                    FinishTail(true);
+                    if (state != 3) throw new Core.CoreException("CAPABILITY_DENIED");
+                }
+            }
+
+            private void FinishMobCopy(bool rollback)
+            {
+                try
+                {
+                    if (rollback) backup.CopyTo(destination, GlobalStatic.VEvaluator.VariableData);
+                }
+                finally
+                {
+                    backup.Dispose();
+                    backup = destination = null;
+                    owner = null;
+                    restoringCsv = false;
+                }
+            }
+
+            public Core.Value Apply(string name, object activation, Core.DataRef source, ReadOnlySpan<Core.Value> args)
+            {
+                var evaluator = GlobalStatic.VEvaluator;
+                var data = evaluator.VariableData;
+                var list = data.CharacterList;
+                if (pendingDrop || rebuild != null && name != "system.add-character")
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                if (name is "system.chkdata" or "system.check-save" or "system.save-live" or "system.save-mark" or "system.save-global")
+                {
+                    if (tail != null || restoringCsv) throw new Core.CoreException("CAPABILITY_DENIED");
+                    return process.NextSystemSave(name, activation, source, args);
+                }
+                var origin = source == default ? default : package.ExecutedSource(source);
+                if (rebuild != null || origin.Path == Host.RestoreSite.GeneratorPath &&
+                    name is ("system.delete-character" or "system.add-character"))
+                {
+                    bool add = name == "system.add-character";
+                    if (origin.Path != Host.RestoreSite.GeneratorPath || origin.Digest != Host.RestoreSite.GeneratorHash ||
+                        origin.Occurrence != 1 || origin.First != origin.Last ||
+                        (origin.First, origin.Start, origin.Stop) != (add ? (16u, 354UL, 367UL) : (15u, 339UL, 352UL)))
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    RebuildMob(add, activation, args[0].Scalar);
+                    return default;
+                }
+                if (name == "system.delete-character" && origin == (Host.PhaseSite.Snapshot.Path,
+                    Host.PhaseSite.Snapshot.Digest, 121u, 121u, 1u, 3210UL, 3236UL))
+                {
+                    if (args[0].Scalar != RequireMob(false).Actor) throw new Core.CoreException("CAPABILITY_DENIED");
+                    pendingDrop = true;
+                    return default;
+                }
+                if (restoringCsv)
+                {
+                    if (!process.NextMobRoot() || Field("CA_ENABLED", 0) == 0 || mob == null ||
+                        mob.Actor != CurrentMob() || !ReferenceEquals(mob.Character, list[mob.Actor]) ||
+                        !ReferenceEquals(mob.Master, list[(int)evaluator.MASTER]) || mob.Character.NO != mob.No ||
+                        origin.Path != Host.RestoreSite.CsvPath || origin.Digest != Host.RestoreSite.CsvHash ||
+                        origin.First != origin.Last || origin.Occurrence != 1)
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    if (name == "system.copy-character" && backup == null && args[1].Scalar == mob.Actor &&
+                        (origin.First, origin.Start, origin.Stop) is (39, 1023, 1056) && PlainMob(slot))
+                        owner = activation; // Fall through to the ordinary backed-up COPYCHARA below.
+                    else if (name == "system.delete-character" && backup != null && tail != null &&
+                        ReferenceEquals(owner, activation) && args[0].Scalar == slot && PlainMob(slot) &&
+                        (origin.First, origin.Start, origin.Stop) is (40, 1058, 1079))
+                    {
+                        evaluator.DelCharacter(slot);
+                        tail = null; // Keep the backup through the original NO assignment.
+                        return default;
+                    }
+                    else if (name == "system.character-no" && tail == null && backup != null &&
+                        ReferenceEquals(owner, activation) && list.Count == slot &&
+                        args[0].Scalar == mob.Actor && args[1].Scalar == mob.No &&
+                        (origin.First, origin.Start, origin.Stop) is (41, 1081, 1107))
+                    {
+                        // COPYCHARA already restored the identical NO. Never grant a rename.
+                        FinishMobCopy(rollback: false);
+                        return default;
+                    }
+                    else throw new Core.CoreException("CAPABILITY_DENIED");
+                }
+                if (!process.NextCharacterRoot() || Field("CA_ENABLED", 0) == 0 || list.Count is < 1 or > 300 ||
+                    evaluator.MASTER < 0 || evaluator.MASTER >= list.Count)
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                if (name is "system.add-character" or "system.add-void-character")
+                {
+                    if (tail != null) throw new Core.CoreException("CAPABILITY_DENIED");
+                    creating = name == "system.add-void-character";
+                    slot = list.Count;
+                    number = creating ? -1 : args[0].Scalar;
+                    if (slot >= (creating ? 296 : 300) || evaluator.TARGET == slot || evaluator.ASSI == slot ||
+                        !creating && (number < 0 || evaluator.ExistCsv(number, false) != 1))
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    if (creating) evaluator.AddPseudoCharacter(); else evaluator.AddCharacter(number);
+                    tail = list[slot];
+                    owner = activation;
+                    RequireTail();
+                    if (!creating && tail.NO != number) throw new Core.CoreException("HOST_FAULT");
+                    return default;
+                }
+                if (tail == null || !ReferenceEquals(owner, activation) || args[0].Scalar != slot ||
+                    evaluator.MASTER == slot || evaluator.TARGET == slot || evaluator.ASSI == slot)
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                if (name == "system.character-no" && creating && number == -1)
+                {
+                    long no = args[1].Scalar;
+                    var ids = GlobalStatic.IdentifierDictionary;
+                    var token = ids.GetVariableToken("NO", null, false);
+                    if (no is < 1 or > 300 || no >= ids.GetVariableToken("RELATION", null, false).GetLength(0) ||
+                        evaluator.GetChara(no) >= 0 || evaluator.ExistCsv(no, false) != 0 ||
+                        token is not { Code: VariableCode.NO, IsCharacterData: true, IsInteger: true,
+                            IsReference: false, IsConst: false, IsPrivate: false, IsForbid: false, Dimension: 0 })
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    token.CheckElement([slot]);
+                    token.SetValue(no, [slot]);
+                    if (tail.NO != no) throw new Core.CoreException("HOST_FAULT");
+                    number = no;
+                }
+                else if (name == "system.copy-character" && !creating && backup == null)
+                {
+                    long dest = args[1].Scalar;
+                    if (dest < 1 || dest >= slot || dest == evaluator.MASTER || tail.NO != number ||
+                        Field("CA_ENTITY_UID", dest, 0) != 0 || Field("CA_ENTITY_UID", slot, 0) != 0)
+                        throw new Core.CoreException("CAPABILITY_DENIED");
+                    destination = list[(int)dest];
+                    var old = new CharacterData(GlobalStatic.ConstantData, data);
+                    try { destination.CopyTo(old, data); }
+                    catch { old.Dispose(); throw; }
+                    backup = old;
+                    evaluator.CopyChara(slot, dest);
+                    if (!ReferenceEquals(list[(int)dest], destination) || destination.NO != number)
+                        throw new Core.CoreException("HOST_FAULT");
+                }
+                else if (name == "system.delete-character" && !creating && backup != null && destination.NO == number)
+                    FinishTail(false);
+                else throw new Core.CoreException("CAPABILITY_DENIED");
+                return default;
+            }
+        }
+
+        private sealed class BinaryKeyTriggered : Core.IAtomicHost
+        {
+            public Core.ServiceResult Invoke(uint id, ReadOnlySpan<Core.Value> args, ulong invocation)
+            {
+                if (args is not [{ Kind: 1 }] || !Host.NextBridge.IsOwnerThread ||
+                    !GameData.Function.FunctionMethodCreator.GetMethodList(Program.Compatibility)
+                        .TryGetValue("GETKEYTRIGGERED", out var method))
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                // E consumes the key latch. This statement writes RESULT once;
+                // it is neither a foldable query nor an integer-valued service.
+                GlobalStatic.VEvaluator.RESULT = method.GetIntValue(GlobalStatic.EMediator, [new SingleTerm(args[0].Scalar)]);
+                return new(0, default, "OK");
+            }
+        }
+
+        private sealed class BinaryIfRand(int count) : Core.IAtomicHost
+        {
+            public Core.ServiceResult Invoke(uint id, ReadOnlySpan<Core.Value> args, ulong invocation)
+            {
+                if (count is < 1 or > 20 || args.Length != count + 1 || args[0] is not { Kind: 2, Text: { } template })
+                    throw new Core.CoreException("CAPABILITY_DENIED");
+                var fields = template.Split('|');
+                if (fields.Length != count) throw new Core.CoreException("CAPABILITY_DENIED");
+                var bag = new List<long>();
+                var remove = new HashSet<long>();
+                int deletions = 0;
+                static long Number(string text)
+                {
+                    if (!long.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+                            System.Globalization.CultureInfo.InvariantCulture, out long value))
+                        throw new Core.CoreException("HOST_FAULT");
+                    return value;
+                }
+                for (int i = 0; i < count; i++)
+                {
+                    if (args[i + 1].Kind != 1) throw new Core.CoreException("CAPABILITY_DENIED");
+                    if (args[i + 1].Scalar == 0) continue;
+                    var parts = fields[i].Split(',');
+                    if (parts.Length > 1000) throw new Core.CoreException("HOST_FAULT");
+                    foreach (var part in parts)
+                    {
+                        string item = part.Replace("　", "").Replace(" ", "");
+                        if (item.Length == 0) continue;
+                        bool delete = item[0] == 'D';
+                        if (delete) item = item[1..];
+                        int separator = item.IndexOf("TO", StringComparison.Ordinal);
+                        long first = Number(separator < 0 ? item : item[..separator]);
+                        long last = separator < 0 ? first : Number(item[(separator + 2)..]);
+                        if (first > last) (first, last) = (last, first);
+                        for (long n = first; ; n++)
+                        {
+                            if (delete)
+                            {
+                                if (++deletions > 10000) throw new Core.CoreException("HOST_FAULT");
+                                remove.Add(n);
+                            }
+                            else
+                            {
+                                if (bag.Count == 10000) throw new Core.CoreException("HOST_FAULT");
+                                bag.Add(n);
+                            }
+                            if (n == last) break;
+                        }
+                    }
+                }
+                // SPLIT is local here: RESULT never needs a scratch write or a grant.
+                bag.RemoveAll(remove.Contains);
+                if (bag.Count == 0) throw new Core.CoreException("HOST_FAULT");
+                int draw = checked((int)GlobalStatic.VEvaluator.GetNextRand(bag.Count));
+                return new(0, Core.Value.I64(bag[draw]), "OK");
+            }
+        }
+
+        private sealed class BinaryArt(bool show) : Host.IArtEffect
+        {
+            public void Clear() => art?.Clear();
+            public EraTW.Next.KojoCore.ServiceResult Invoke(uint id, ReadOnlySpan<EraTW.Next.KojoCore.Value> args, ulong invocation)
+                => new(1, default, "CAPABILITY_DENIED"); // Requires actual executing node and route.
+            public EraTW.Next.KojoCore.ServiceResult Present(Host.PackageKey key, EraTW.Next.KojoCore.DataRef source,
+                object activation, ReadOnlySpan<EraTW.Next.KojoCore.Value> args)
+            {
+                var origin = package.ExecutedSource(source);
+                var route = package.RouteIdentity(key);
+                if (origin.Occurrence != 1 || origin.Path != Host.F002Archive.Source ||
+                    !string.Equals(origin.Digest, Host.F002Archive.SourceSha, StringComparison.OrdinalIgnoreCase) ||
+                    !(route.ActorNo == 49 && route.Author == "天空录觉" ||
+                      route.Domain == "system" && route.ActorNo == uint.MaxValue && route.Author.Length == 0))
+                    return new(1, default, "CAPABILITY_DENIED");
+                if (show && args is [{ Kind: 2, Text: not null }])
+                    // System roots can call the private authored body. Its independently pinned file,
+                    // SHA and real byte span establish the owner; the opaque execution activation
+                    // separates even two calls from the same event. Never infer ARG from the page.
+                    art.Show(activation, route.EventKey, origin.First, origin.Last, origin.Start, origin.Stop);
+                else if (!show && args.IsEmpty && origin.Last == origin.First &&
+                    (origin.First, origin.Start, origin.Stop) is (4982, 562973, 562981) or (5872, 671680, 671689))
+                    art.End(activation);
+                else return new(1, default, "CAPABILITY_DENIED");
+                return new(0, default, "OK");
+            }
+        }
+
+        internal static Func<Host.KojoMount> OpenBinary(string game,
+            IEnumerable<Host.CompatDispatch.Permit> permits = null)
+        {
+            string[] f = Wire?.Split(';');
+            string mode = Environment.GetEnvironmentVariable("ERATW_N01_ADMISSION");
+            string version = Environment.GetEnvironmentVariable("ERATW_N01_VERSION");
+            string workspace = Directory.GetParent(game).FullName;
+            if (reader != null || KojoPair != null || !Hex(version) || mode is not ("import" or "cold") ||
+                string.IsNullOrEmpty(PackPath) || !Path.IsPathFullyQualified(PackPath) ||
+                !PackPath.EndsWith(".etw", StringComparison.OrdinalIgnoreCase) ||
+                f == null || f.Length != 8 || f[0] != "ETWKJ001" || !long.TryParse(f[1], out long length) ||
+                !f.Skip(2).All(Hex) || PackHash != f[2] || f[7] != f[2] ||
+                File.ReadAllText(Path.Combine(workspace, "native.identity")) != Wire)
+                throw new Host.PackageException("PACK_DIGEST", "selection");
+            var identity = new Host.PackageIdentity(length, f[2], f[3], f[4], f[5], f[6], f[7]);
+            string host = identity.HostAbiAndTablesSha256;
+            var sites = permits?.ToArray() ?? [];
+            if (sites.Except(Host.CompatDispatch.NativeSites()).Any())
+                throw new Host.PackageException("PACK_CAPABILITY", "untrusted compatibility site");
+            var approve = sites.Length == 0 ? null : Host.CompatDispatch.Policy(sites);
+            if (mode == "cold")
+            {
+                string receipt = Path.Combine(Directory.GetParent(workspace).FullName, "versions", version);
+                if (!OperatingSystem.IsWindows() || File.ReadAllText(receipt) != Wire)
+                    throw new Host.PackageException("PACK_DIGEST", "unregistered version");
+                reader = Host.PackageReader.OpenCold(PackPath, identity, host, ApproveBinary,
+                    approveItem: approve);
+            }
+            else reader = Host.PackageReader.Import(PackPath, host, ApproveBinary,
+                approveItem: approve);
+            if (reader.Identity != identity) throw new Host.PackageException("PACK_DIGEST", "import identity");
+            package = reader.OpenSession();
+            art = new(PackPath + ".f002", identity.PackageSha256);
+            // E also writes RESULT:0 and may fall back to RESULTS when a
+            // supplied vector cannot accept the write. No implicit write grant.
+            var writable = package.Grants.Where(b => b is { Mode: 3, Scope: 4, Permission: 2, Owner: 0, Limit: 0 })
+                .Select(package.Name).ToHashSet(StringComparer.Ordinal);
+            foreach (var binding in package.Grants)
+            {
+                string endpoint = package.Name(binding);
+                if (endpoint.StartsWith("bulk.msort.", StringComparison.Ordinal) && !writable.Contains("write.RESULT"))
+                    throw new Host.PackageException("PACK_CAPABILITY", "ARRAYMSORT result");
+                if (!endpoint.StartsWith("map.", StringComparison.Ordinal)) continue;
+                string[] parts = endpoint.Split('.');
+                bool vector = parts[1] is ("MAP_GETKEYS" or "MAP_VALUES") && parts[2] == "si";
+                if ((vector || parts[1] == "MAP_FINDKEY") && !writable.Contains("write.RESULT") ||
+                    vector && (!writable.Contains("write.RESULTS") || parts.Length == 4 && !writable.Contains("write." + parts[3])))
+                    throw new Host.PackageException("PACK_CAPABILITY", "map destination");
+            }
+            BinaryGrantDigest = Host.CompatDispatch.GrantDigest(package);
+            if (Host.NativeN01CheckpointIdentity.HostHash(game) != host)
+                throw new Host.PackageException("PACK_CAPABILITY", "host grants or CSV");
+            if (package.Grants.Any(b => package.Name(b) == "W52_ERD_DLC"))
+            {
+                // Fixed member of the CSV set covered by HostHash. No caller path.
+                string table = Path.Combine(game, "CSV", "DLC_Toggle@1.csv");
+                if (!File.Exists(table) || (File.GetAttributes(table) & FileAttributes.ReparsePoint) != 0)
+                    throw new Host.PackageException("PACK_CAPABILITY", "DLC_Toggle@1");
+                binaryDlcTable = table;
+            }
+            var key = package.Title;
+            var program = package.Enter(key, out _);
+            var route = new Host.KojoRoute(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
+            return () =>
+            {
+                if (!installed || reader?.Identity != identity) throw new Host.PackageException("PACK_ROUTE", "SYSTEM_TITLE");
+                var ports = new BinaryPorts(workspace);
+                var reads = new List<KeyValuePair<EraTW.Next.KojoCore.Binding, EraTW.Next.KojoCore.IAtomicHost>>();
+                VariableToken photo = null;
+                if (package.Grants.Any(g => package.Name(g) is Host.CompatDispatch.PhotoCapture or "host.regex_photo"))
+                {
+                    var owner = new FunctionLabelLine(new ScriptPosition(identity.PackageSha256 + ".etw", 53),
+                        "ADD_CUSTOM_MESSAGE_COM101", null);
+                    if (!owner.AddPrivateVariable(new UserDefinedVariableData { Name = "TEMP_INFO", Private = true,
+                            Static = true, Dimension = 1, Lengths = [1], TypeIsStr = true }) ||
+                        (photo = owner.GetPrivateVariable("TEMP_INFO")) == null)
+                        throw new Host.PackageException("PACK_CAPABILITY", "private regex destination");
+                }
+                foreach (var grant in package.Grants)
+                {
+                    string name = package.Name(grant);
+                    if (grant.Mode == 5) continue; // Bound at InstallBinary with the native mediator.
+                    if (name is "J" or "write.J" or "V" or "write.V")
+                    {
+                        string bank = name[^1..];
+                        var vector = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
+                        if (!BinaryCell(vector, bank, false, 1) || vector.GetLength(0) != 200)
+                            throw new Host.PackageException("PACK_CAPABILITY", bank + " extent");
+                    }
+                    if (name.StartsWith("system.", StringComparison.Ordinal)) continue; // Scheduler only.
+                    if (name.StartsWith("host.ifrand.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryIfRand(int.Parse(name[12..], System.Globalization.CultureInfo.InvariantCulture))));
+                    else if (name.StartsWith("frame.", StringComparison.Ordinal)) continue; // Bound by the owning KojoSession.
+                    else if (Boot22Endpoint(name) is { } boot22)
+                        reads.Add(new(grant, boot22));
+                    else if (W3BatchEndpoint(name, BinaryQol.BatchConnection) is { } batch)
+                        reads.Add(new(grant, batch));
+                    else if (grant.Mode == 6 && name == "style.default") ports.DefaultStyle = grant.Id;
+                    else if (grant.Mode == 4 && name == "host.bgi")
+                        reads.Add(new(grant, new BinaryBackground(identity, Path.Combine(game, "resources.pak"))));
+                    else if (grant.Mode == 4 && name.StartsWith("host.xml.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryXml(name)));
+                    else if (grant.Mode == 4 && Host.CompatDispatch.Qol.ContainsKey(name))
+                        reads.Add(new(grant, new BinaryQol(name)));
+                    else if (grant.Mode == 4 && name.StartsWith("map.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryMap(name)));
+                    else if (grant.Mode == 4 && (name == "host.dt_ids" || name.StartsWith("dt.", StringComparison.Ordinal)))
+                        reads.Add(new(grant, new BinaryNativeTable(name)));
+                    else if (grant.Mode == 4 && name is ("host.tr_connect" or "host.tr_csv" or "host.tr_taste"))
+                        reads.Add(new(grant, new BinaryTranslation(name)));
+                    else if (grant.Mode == 4 && name is ("host.menu.pop" or "host.menu.sequence"))
+                        reads.Add(new(grant, new BinaryMenu(name)));
+                    else if (grant.Mode == 4 && name == "host.key_triggered") reads.Add(new(grant, new BinaryKeyTriggered()));
+                    else if (grant.Mode == 4 && name == "host.clear_memory") reads.Add(new(grant, new BinaryClearMemory()));
+                    else if (name is Host.CompatDispatch.PhotoCapture or "host.regex_photo")
+                        reads.Add(new(grant, new BinaryPhoto(photo, name == "host.regex_photo")));
+                    else if (name == "host.wait_no_focus") continue; // Core scheduler operation only.
+                    else if (grant.Mode == 6 && name is ("aa.show" or "aa.close"))
+                        reads.Add(new(grant, new BinaryArt(name == "aa.show")));
+                    else if (grant.Mode == 6 && name is ("force-wait" or "wait-any-key"))
+                        reads.Add(new(grant, new BinaryPorts.KeyMode(ports, name)));
+                    else if (name is "host.wait_options" or "host.wait_display" or "host.wait_mouse_options")
+                        reads.Add(new(grant, new BinaryPorts.WaitOptions(ports, name != "host.wait_display", name == "host.wait_mouse_options")));
+                    else if (grant.Mode == 1 && name.StartsWith("erh.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryGlobal(name[4..], false)));
+                    else if (grant.Mode == 3 && name.StartsWith("write.erh.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryGlobal(name[10..], true)));
+                    else if (grant.Mode is 3 or 4 && name.StartsWith("bulk.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryBulk(name.Split('.'))));
+                    else if (grant.Mode == 3 && name.StartsWith("fill.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryFill(name[7..], name[5] - '0')));
+                    else if (grant.Mode == 3 && name.StartsWith("write.", StringComparison.Ordinal))
+                        reads.Add(new(grant, new BinaryWrite(name[6..], grant.Scope)));
+                    else if (grant.Permission == 4 && grant.Mode == 1 && name != "SPLIT_ITEM")
+                        reads.Add(new(grant, new BinaryPure(name)));
+                    else if (grant.Permission == 4 && grant.Mode is 1 or 4 or 6 or 7)
+                        reads.Add(new(grant, new BinaryEffect(name)));
+                    else if (grant.Mode == 1) reads.Add(new(grant, new BinaryRead(name)));
+                    else if (grant.Mode == 3 && name == "kojo.com-result") reads.Add(new(grant, new BinaryComResult()));
+                    else throw new Host.PackageException("PACK_CAPABILITY", name);
+                }
+                return new Host.KojoMount((ulong)DateTime.UtcNow.Ticks, program, new Host.RouteDispatch(package, Host.CompatDispatch.DispatchAllowed) { Gate = new BinarySystem(GlobalStatic.Process) },
+                    binaryServices, ports, reads, route, ports.Publish, ports.Rebind);
+            };
+        }
+
+        internal static void CloseBinary()
+        {
+            art?.Dispose(); art = null;
+            BinaryQol.Close();
+            BinaryGlobals.Clear();
+            binaryDlcTable = null;
+            binaryServices = null;
+            BinaryGrantDigest = null;
+            BinaryFence = null;
+            installed = false;
+            package?.Dispose(); package = null;
+            reader?.Dispose(); reader = null;
+        }
+
+        private bool InstallBinary(LabelDictionary dictionary)
+        {
+            if (package == null || installed || dictionary.Initialized || dictionary.Count != 0 || Program.AnalysisMode)
+                throw new Host.PackageException("PACK_ROUTE", "unbound title");
+            // The package can request, but never define, these audited ERH layouts.
+            // Use the same native factories and reset/save ownership as DeclareShared.
+            var required = package.Grants.Where(b => b is { Mode: 1, Permission: 1 } or { Mode: 3, Permission: 2 })
+                .Select(package.Name).Select(name => name.StartsWith("write.", StringComparison.Ordinal) ? name[6..]
+                    : name.StartsWith("fill.", StringComparison.Ordinal) ? name[7..] : name)
+                .ToHashSet(StringComparer.Ordinal);
+            if (binaryDlcTable != null) required.Add("erh.DLC_Toggle");
+            foreach (var binding in package.Grants)
+            {
+                string endpoint = package.Name(binding);
+                if (endpoint == "system.save-mark") required.Add("erh.NEW_SAVE_MARK");
+                if (endpoint is Host.RestoreSite.Character or Host.RestoreSite.Mob)
+                    required.UnionWith(["RANDOM_CHARANUM", "erh.CA_ENTITY_WORLD", "erh.CA_ENTITY_TOKEN"]);
+                if (endpoint is "system.add-void-character" or "system.add-character" or Host.RestoreSite.Character or Host.RestoreSite.Mob)
+                {
+                    required.Add("erh.CA_ENABLED");
+                    required.Add("erh.CA_ENTITY_UID");
+                }
+                if (endpoint == "system.add-void-character")
+                    required.UnionWith(["erh.CA_WORLD_TOKEN", "erh.CA_COUNT", "erh.CA_RECORD", "erh.CA_ENTITY_WORLD", "erh.CA_ENTITY_TOKEN"]);
+                if (binding.Mode == 1 && endpoint == "W52_ERD_TALENT") required.Add("erh.M_TALENT");
+                if (binding.Mode == 5 && endpoint is Host.TitleLoadSite.Manage or Host.TitleLoadSite.Name)
+                    required.Add("erh.NEW_SAVE_MARK");
+                if (!endpoint.StartsWith("bulk.", StringComparison.Ordinal)) continue;
+                foreach (string bank in endpoint.Split('.').Skip(2))
+                    required.Add(Host.CompatDispatch.Writable(bank) ? bank : "erh." + bank);
+            }
+            if (package.Grants.Any(b => b.Mode == 5 && package.Name(b) == Host.TitleLoadSite.Save))
+            {
+                required.Add("erh.NEW_SAVE_MARK");
+                foreach (string field in new[] { "MAIN_MAP", "GMF_HOME_MAP", "GENSOKYO_MAP_FIX" })
+                    if (!required.Contains("erh." + field)) required.Add(field);
+            }
+            void Declare(string name, int size, bool text, bool character, bool save)
+            {
+                if (!required.Contains(name)) return;
+                var ids = GlobalStatic.IdentifierDictionary;
+                string error = "";
+                int severity = 0;
+                ids.CheckUserVarName(ref error, ref severity, name.ToUpperInvariant());
+                Require(severity == 0 && !Banks.Contains(name.ToUpperInvariant()), "binary shared conflict");
+                var decl = new UserDefinedVariableData {
+                    Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = text, Dimension = 1,
+                    Lengths = [size], Save = save, CharaData = character
+                };
+                var data = parentProcess.VEvaluator.VariableData;
+                VariableToken token = character ? data.CreateUserDefCharaVariable(decl) : data.CreateUserDefVariable(decl);
+                Require(!token.IsPrivate && !token.IsReference && !token.IsConst && !token.IsGlobal &&
+                    token.IsSavedata == save && token.IsCharacterData == character && token.Dimension == 1 &&
+                    token.GetLength(0) == size && (text ? token.IsString : token.IsInteger), "binary shared storage");
+                ids.AddUseDefinedVariable(token);
+                Require(ids.GetVariableToken(name, null, false) == token, "binary shared registration");
+                BinaryGlobals.Add(name, token);
+            }
+            Declare("MAIN_MAP", 1, false, false, true);
+            Declare("Activity_Duration", 300, false, false, true);
+            Declare("Activity_Type", 300, false, false, true);
+            Declare("CHILDNAME", 101, true, true, true);
+            Declare("CHECK_PHOTO", 7, true, false, false);
+            foreach (var (name, layout) in Host.CompatDispatch.Layouts)
+                Declare(name, layout.Size, layout.Text, layout.Character, layout.Save);
+            foreach (var (name, field) in Host.CompatDispatch.Erh.OrderBy(x => x.Value.Source, StringComparer.Ordinal).ThenBy(x => x.Value.Line))
+            {
+                if (!required.Contains("erh." + name)) continue;
+                var ids = GlobalStatic.IdentifierDictionary;
+                string error = "";
+                int severity = 0;
+                ids.CheckUserVarName(ref error, ref severity, name.ToUpperInvariant());
+                Require(severity == 0 && !Banks.Contains(name.ToUpperInvariant()) && !required.Contains(name) &&
+                    (!field.Save || Config.SystemSaveInBinary), "ERH owner or save conflict");
+                var decl = new UserDefinedVariableData {
+                    Name = Config.ICVariable ? name.ToUpper() : name, TypeIsStr = field.Text, Global = field.Global,
+                    Dimension = field.Lengths.Length, Lengths = field.Lengths.ToArray(), Save = field.Save,
+                    CharaData = field.Character, DefaultInt = field.Numbers?.ToArray(), DefaultStr = field.Strings?.ToArray()
+                };
+                var data = parentProcess.VEvaluator.VariableData;
+                VariableToken token = field.Character ? data.CreateUserDefCharaVariable(decl) : data.CreateUserDefVariable(decl);
+                Require((field.Character || token is UserDefinedVariableToken { IsStatic: true }) &&
+                    !token.IsPrivate && !token.IsReference && !token.IsConst && !token.IsLocal && !token.IsCalc && !token.IsForbid &&
+                    token.Name == decl.Name && token.IsGlobal == field.Global && token.IsSavedata == field.Save &&
+                    token.IsCharacterData == field.Character && token.Dimension == field.Lengths.Length &&
+                    field.Lengths.Select((size, axis) => token.GetLength(axis) == size).All(ok => ok) &&
+                    (field.Text ? token.IsString : token.IsInteger), "ERH storage");
+                ids.AddUseDefinedVariable(token);
+                Require(ids.GetVariableToken(name, null, false) == token, "ERH registration");
+                BinaryGlobals.Add(name, token);
+            }
+            if (binaryDlcTable != null)
+            {
+                // HeaderFileLoader is bypassed by binary mounts. Populate the
+                // native @1 dictionary now, never perform IO inside a query.
+                var dlc = BinaryGlobals["DLC_Toggle"];
+                Require((Config.UseERD || Program.Compatibility.Snake.AllowsUserDefinedVariableResolution) &&
+                    dlc.Dimension == 2 && dlc.GetLength(0) == 200 && dlc.GetLength(1) == 10, "DLC_Toggle metadata");
+                var constants = GlobalStatic.ConstantData;
+                constants.UserDefineLoadData([binaryDlcTable], dlc.Name + "@1", dlc.GetLength(0),
+                    Config.DisplayReport, new ScriptPosition(binaryDlcTable, 1));
+                Require(constants.GetKeywordDictionary(out _, dlc.Code, 0, dlc.Name) is { Count: > 0 }, "DLC_Toggle table");
+            }
+            // The engine runs SYSTEM_TITLE before the owner mailbox exists. Park it
+            // until NextStartKojo binds the actual route; never expose this fence.
+            labelDic = dictionary;
+            string source = BinaryIdentity.PackageSha256 + ".etw";
+            var pos = new ScriptPosition(source, 1);
+            var label = new FunctionLabelLine(pos, "SYSTEM_TITLE", null)
+                { Depth = 0, IsSystem = true, Arg = [], Def = [] };
+            label.ParentLabelLine = label;
+            dictionary.AddFilename(source); dictionary.AddLabel(label);
+            var scenes = new List<(FunctionLabelLine Label, InstructionLine Line)>();
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var phases = package.Grants.Where(b => b.Mode == 5).Select(package.Name).ToHashSet(StringComparer.Ordinal);
+            foreach (var (name, order, priority, later, key) in package.SceneEntries())
+            {
+                string phase = name switch
+                {
+                    "EVENTFIRST" => Host.PhaseSite.First,
+                    "EVENTEND" => phases.FirstOrDefault(Host.PhaseSite.IsAfter) ?? throw new Host.PackageException("PACK_ROUTE", name),
+                    "SHOW_SHOP" or "USERSHOP" or "SYSTEM_AUTOSAVE" or "SAVEINFO" or "EVENTSHOP" or "EVENTBUY" => Host.PhaseSite.Shop,
+                    "SHOW_STATUS" or "SHOW_USERCOM" or "USERCOM" or "SOURCE_CHECK" or "CALLTRAINEND" or
+                        "EVENTTRAIN" or "EVENTCOM" or "EVENTCOMEND" => Host.PhaseSite.Train,
+                    _ when NumericComProcedure(name) => Host.PhaseSite.Train,
+                    _ => throw new Host.PackageException("PACK_ROUTE", name)
+                };
+                bool isEvent = IdentifierDictionary.IsEventLabelName(name);
+                int ordinal = counts.GetValueOrDefault(name) + 1;
+                if (!phases.Contains(phase) || !isEvent && !IdentifierDictionary.IsSystemLabelName(name) ||
+                    (order == 0 ? ordinal != 1 : !isEvent || ordinal != order))
+                    throw new Host.PackageException("PACK_ROUTE", name);
+                counts[name] = ordinal;
+                int position = 3 + 2 * scenes.Count;
+                var root = new FunctionLabelLine(new ScriptPosition(source, position), name, null)
+                    { Depth = 0, IsSystem = true, IsEvent = isEvent, IsPri = priority, IsLater = later, Arg = [], Def = [] };
+                root.ParentLabelLine = root;
+                dictionary.AddLabel(root);
+                var entry = new InstructionLine(new ScriptPosition(source, position + 1),
+                    FunctionIdentifier.N01Scene(new(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant)), null)
+                    { ParentLabelLine = root, Argument = new VoidArgument() };
+                addLine(new NullLine(), addLine(entry, root));
+                scenes.Add((root, entry));
+            }
+            dictionary.SortLabels();
+            foreach (var (root, line) in scenes)
+            {
+                if (root.IsError || line.IsError || (root.IsEvent
+                        ? dictionary.GetEventLabels(root.LabelName)?.Any(g => g.Contains(root)) != true
+                        : dictionary.GetNonEventLabel(root.LabelName) != root))
+                    throw new Host.PackageException("PACK_ROUTE", root.LabelName);
+            }
+            if (dictionary.GetNonEventLabel("SYSTEM_TITLE") != label) throw new Host.PackageException("PACK_ROUTE");
+            var fence = new InstructionLine(new ScriptPosition(source, 2), GlobalStatic.IdentifierDictionary.GetFunctionIdentifier("WAIT"), null)
+                { ParentLabelLine = label, Argument = new VoidArgument() };
+            addLine(new NullLine(), addLine(fence, label));
+            nestCheck(label);
+            dictionary.Initialized = true;
+            setJumpTo(label);
+            if (fence.IsError || !noError || ParserMediator.HasWarning) throw new Host.PackageException("PACK_DECODE", source);
+            binaryServices = Host.CompatDispatch.BindNative(package, BinaryOperation,
+                beginTitleLoad: parentProcess.NextBeginTitleLoad);
+            BinaryFence = fence;
+            installed = true;
+            return true;
+        }
         private static InvalidDataException Reject(string reason) => new("N01: " + reason);
         private static void Require(bool ok, string reason = "invalid shape")
         {
@@ -967,6 +1831,7 @@ namespace MinorShift.Emuera.GameProc
             var partDocuments = pair ? new JsonDocument[2] : null;
             try
             {
+                if (BinarySelected) return InstallBinary(dictionary);
                 Require(N01Selected && Hex(PackHash) && !string.IsNullOrWhiteSpace(PackPath)
                         && Path.IsPathFullyQualified(PackPath) && Path.GetExtension(PackPath).ToLowerInvariant() == ".json", "digest/path");
                 if (pair)
@@ -1320,7 +2185,8 @@ namespace MinorShift.Emuera.GameProc
             catch (Exception e)
             {
                 // A selected package is a process boundary. No interactive legacy error menu or retry.
-                Console.Error.WriteLine($"N01 {stage} rejected: {(e is InvalidDataException ? e.Message : e.GetType().Name)}; unit={unitIndex}; op={packageOpIndex}");
+                if (BinarySelected) Console.Error.WriteLine($"Native player could not start: file={PackPath} phase=title cause={e.Message}");
+                else Console.Error.WriteLine($"N01 {stage} rejected: {(e is InvalidDataException ? e.Message : e.GetType().Name)}; unit={unitIndex}; op={packageOpIndex}");
                 // The loader can run on the native worker. Only the scene owner may stop it.
                 Godot.Callable.From(NextWorkbench.RejectN01).CallDeferred();
                 return false;

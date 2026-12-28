@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch the pinned native Godot host, or the explicitly requested synthetic demo.
+"""Launch the pinned Godot host in the modern workbench.
 
 Pass a dedicated checkout of the pinned gEmuera source and a trusted game
 directory. No private content is downloaded or uploaded by this command.
@@ -17,16 +17,20 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 from tools.n01 import launch
+from tools.modern_entry import verify_modern_entries
 
 
 def build_host(project: Path, godot: str, dotnet: str, *, native_pack: bool) -> None:
     env = launch.clean_environment()
     subprocess.run([sys.executable, str(ROOT / "tools/compose_gemuera.py"), str(project)], env=env, check=True)
+    verify_modern_entries(project)
     if native_pack and not any((project / "Next").glob("N01*.cs")):
         raise ValueError("N01 native host overlay is unavailable")
     subprocess.run([dotnet, "build", "gemuera-c#.csproj", "-c", "Debug"], cwd=project, env=env, check=True)
+    verify_modern_entries(project)
     subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
                    cwd=project, env=env, check=True)
+    verify_modern_entries(project)
 
 
 def host_command(project: Path, godot: str, game: Path, render: list[str], options: list[str]) -> list[str]:
@@ -52,22 +56,15 @@ def rendering_arguments(method: str | None, gpu_index: int | None) -> list[str]:
 def _select_source(args: argparse.Namespace) -> bool:
     """Only mutate the launch selection after a valid, explicit choice."""
     while True:
-        print("\n1 合成演示（河堤灯亭等，不运行 ERB，无需游戏包或 API）\n"
-              "2 原生 ERB · 仓库原创夹具（非导入游戏）\n"
+        print("\n2 原生 ERB · 仓库原创夹具（非导入游戏）\n"
               "3 原生 ERB · 重选可信本地游戏副本")
         if args.game is not None:
             print(f"4 原生 ERB · 本次 --game 配置：{args.game}")
         choice = input("选择来源（0 退出）：").strip()
         if choice == "0":
             return False
-        if choice == "1":
-            args.demo = True
-            return True
         if choice not in ("2", "3") and not (choice == "4" and args.game is not None):
             print("请选择列出的编号。")
-            continue
-        if args.upstream is None or not args.upstream.is_dir():
-            print("原生模式需要有效的 --upstream 专用引擎目录。请退出并补充参数。")
             continue
         game = None
         if choice == "3":
@@ -90,20 +87,13 @@ def _select_source(args: argparse.Namespace) -> bool:
         return True
 
 
-def _launch_demo(godot: str, dotnet: str, render: list[str]) -> int:
-    project = ROOT / "apps" / "player"
-    print("合成演示 · 非 ERB，不加载本地游戏或原生配置。", flush=True)
-    subprocess.run([dotnet, "build", "EraTW.Next.Player.csproj", "-c", "Debug"], cwd=project, check=True)
-    subprocess.run([godot, "--headless", "--path", str(project), "--editor", "--import", "--quit"],
-                   cwd=project, check=True)
-    return subprocess.call([godot, *render, "--path", str(project)], cwd=project)
+def player_session(game: Path, pack: Path, store: Path, sound_root: Path | None = None):
+    return launch.prepare(game, pack, store, sound_root=sound_root)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument("--demo", action="store_true", help="Run only the synthetic player (no native options).")
-    source.add_argument("--select-source", action="store_true", help="Choose or retry before launch (terminal only).")
+    parser.add_argument("--select-source", action="store_true", help="Choose or retry before launch (terminal only).")
     parser.add_argument("--upstream", type=Path, help="Dedicated pinned gEmuera checkout; required for native mode.")
     parser.add_argument("--n01-pack", type=Path, help="Opt in to a compiled native pack. Requires a CSV-only --game.")
     parser.add_argument("--n01-save-root", type=Path, help="Dedicated N01 store (default: .local/n01-saves).")
@@ -137,17 +127,21 @@ def main() -> int:
     parser.add_argument("--gpu-index", type=int,
                         help="Explicit GPU index for Mobile/Forward+. Check actual adapter in ERATW_RENDER_DEVICE, not this requested number.")
     args = parser.parse_args()
-    if args.demo or args.select_source:
+    if args.select_source:
+        if args.upstream is None or not args.upstream.is_dir():
+            parser.error("--select-source requires a dedicated --upstream directory.")
         # Only engine/display choices are portable. Never silently drop a bound profile.
-        portable = {"demo", "select_source", "godot", "rendering_method", "gpu_index"}
-        if args.select_source:
-            portable.update(("upstream", "game"))
+        portable = {"select_source", "godot", "rendering_method", "gpu_index", "upstream", "game"}
         if any(value is not None and value is not False for key, value in vars(args).items() if key not in portable):
-            parser.error("Native launch options cannot be combined with --demo or source selection.")
-        if args.select_source and not (sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.error("Native launch options cannot be combined with source selection.")
+        if not (sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty()):
             parser.error("--select-source requires an interactive terminal.")
+    elif args.upstream is None and args.n01_pack is not None and os.environ.get('PA_NEXT'):
+        args.upstream = Path(os.environ['PA_NEXT'])
     elif args.upstream is None:
-        parser.error("Native mode requires --upstream. Use --demo or --select-source for an explicit alternative.")
+        parser.error("Provide --upstream for the modern workbench.")
+    prebuilt = bool(args.n01_pack and args.n01_pack.suffix.lower() == '.etw' and os.environ.get('PA_NEXT')
+                    and args.upstream.resolve() == Path(os.environ['PA_NEXT']).resolve())
     try:
         render = rendering_arguments(args.rendering_method, args.gpu_index)
     except ValueError as error:
@@ -192,7 +186,7 @@ def main() -> int:
     if godot is None and Path(args.godot).is_file():
         godot = str(Path(args.godot).resolve())
     dotnet = shutil.which("dotnet")
-    if godot is None or dotnet is None:
+    if godot is None or (dotnet is None and not prebuilt):
         parser.error("Install Godot 4.7 Mono and the .NET 8/9 toolchain; set --godot or GODOT_BIN.")
     if args.select_source:
         try:
@@ -200,20 +194,13 @@ def main() -> int:
                 return 0
         except (EOFError, KeyboardInterrupt):
             return 130
-    if args.demo:
-        try:
-            return _launch_demo(str(Path(godot).absolute()), dotnet, render)
-        except (OSError, subprocess.CalledProcessError) as error:
-            print(f"Synthetic demo could not start: {error}", file=sys.stderr)
-            return 1
-
     project = args.upstream.resolve(strict=True)
     if args.game is not None:
         try:
             game = args.game.resolve(strict=True)
         except OSError:
             if sys.stderr and sys.stderr.isatty():
-                print("Check --game. Retry with --select-source without bound options, or use --demo alone.",
+                print("Check --game. Retry with --select-source without bound options.",
                       file=sys.stderr)
             raise
         if not game.is_dir():
@@ -232,8 +219,7 @@ def main() -> int:
         if args.control is not None and (args.control.exists() or args.control.is_symlink() or any(
                 args.control.resolve().is_relative_to(p) for p in (game, store.resolve(), project))):
             parser.error("Use a fresh control endpoint outside the N01 inputs, host and save store")
-        selected = launch.prepare(args.game, args.n01_pack, store,
-                                  sound_root=args.n01_sound_root)
+        selected = player_session(args.game, args.n01_pack, store, args.n01_sound_root)
     options = []
     if args.fixture_checkpoints:
         options.append("--next-fixture-checkpoints")
@@ -271,12 +257,34 @@ def main() -> int:
             *["--next-review-" + key + "=" + str(path)
               for key, path in zip(("database", "profile", "library"), paths)]])
     with selected as session, launch.exclusive(project / '.next-player.lock'):
-        build_host(project, godot, dotnet, native_pack=session is not None)
+        if prebuilt:
+            if not (project / '.godot/mono/temp/bin/Debug/gemuera-c#.dll').is_file():
+                raise ValueError(f'PA_NEXT has no built native host: {project}')
+            verify_modern_entries(project)
+        else:
+            build_host(project, godot, dotnet, native_pack=session is not None)
         if session is not None:
             session.verify()
         command = host_command(project, godot, session.game if session else game, render, options)
         if session is not None:
-            return session.run(command, cwd=project, env=session.env)
+            # Automated control runs keep their isolated settings. Interactive
+            # pack launches use the same per-user preferences and writer lock
+            # as the mounted player, outside the disposable game directory.
+            if args.control is not None:
+                return session.run(command, cwd=project, env=session.env)
+            from tools.run_mounted_trial import preference_directory
+            home = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CONFIG_HOME") or Path.home())
+            try:
+                target = (home / "EraTW-Next" / "preferences").resolve()
+                for tree in (project, game, store.resolve(), session.game.parent):
+                    if target.is_relative_to(tree) or tree.is_relative_to(target):
+                        raise ValueError("Player preferences overlap session data.")
+                prefs = preference_directory(home)
+            except (OSError, ValueError):
+                print("User preferences unavailable; using session defaults.", file=sys.stderr)
+                return session.run(command, cwd=project, env=session.env)
+            with launch.exclusive(prefs.parent / "mounted-player.lock"):
+                return session.run(command, cwd=project, env=dict(session.env, ERATW_N01_PREFERENCES=str(prefs)))
         return subprocess.call(command, cwd=project, env=launch.clean_environment())
 
 

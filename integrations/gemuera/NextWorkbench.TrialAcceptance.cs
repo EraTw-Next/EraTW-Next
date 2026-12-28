@@ -71,6 +71,15 @@ public partial class NextWorkbench
             node.EmitSignal(BaseButton.SignalName.Pressed);
             return true;
         }
+        bool ActivateVisibleButton(Button? node)
+        {
+            if (_privacy || _closing || _transitioning || !Visible(node) || node!.Disabled ||
+                node.IsQueuedForDeletion() || node.FocusMode == Control.FocusModeEnum.None) return false;
+            node.GrabFocus();
+            if (!node.HasFocus()) return false;
+            W1Key(Godot.Key.Enter);
+            return true;
+        }
         Button? Key(string text)
         {
             if (_scroll is not { } scroll) return null;
@@ -87,6 +96,7 @@ public partial class NextWorkbench
             if (_trialTiming?.Expired == true) StopTrialTiming();
             return _trialTiming?.Read() ?? (object)new { ok = false, reason = "no sample armed" };
         }
+        Control? actionOwner = MapNavigationOpen ? _mapNavigation : _scroll;
         if (action == "snapshot")
             return new { ok = true, request = _shown?.RequestId, revision = _shown?.Revision,
                 noticeSegment = _scroll?.NoticeSnapshot(),
@@ -103,14 +113,14 @@ public partial class NextWorkbench
                 decoration = _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
                     .Any(b => Visible(b) && ScrollView.TrialDecoration(b.Text.TrimStart('★', ' ')) is not null),
                 actorInfo = _targetInfo.Dialog.Visible, playerInfo = _playerInfo.Dialog.Visible,
-                savePanel = _checkpointPanel.Visible, audio = AudioServer.GetOutputDevice() != "Dummy",
+                savePanel = _checkpointPanel.Visible, audio = BackendSettingsBridge.HasOutputDriver(AudioServer.GetDriverName()),
                 sceneAudio = _stagePlaying.Count, muted = ReadGameMute(),
-                actions = _scroll?.FindChildren("*", "Button", true, false).OfType<Button>()
+                actions = actionOwner?.FindChildren("*", "Button", true, false).OfType<Button>()
                     .Where(b => Visible(b) && !b.Disabled && b.HasMeta("native_value"))
                     .Select(b => b.GetMeta("native_value").AsString()).Distinct().ToArray(),
                 markup = Visible(_scroll?.Passage) && _scroll!.Passage.Text.Contains("<img", StringComparison.OrdinalIgnoreCase),
-                page = _worldPage.ToString(), mode = _surfaceMode.ToString(), purpose = _worldStatus?.Text,
-                scroll = Visible(_scroll), atlas = Visible(_scroll?.AtlasPanel),
+                page = _worldPage.ToString(), mode = "Scroll", purpose = _worldStatus?.Text,
+                scroll = Visible(_scroll), atlas = MapNavigationOpen || Visible(_scroll?.AtlasPanel),
                 atlasArt = Texture(mapArt), mapSource = Texture(mapArt) ? mapArt!.GetMeta("map_source").AsString() : "",
                 dialogueInput = Visible(dialogue), size = _scroll?.Passage.GetThemeFontSize("normal_font_size"),
                 noticeHeight = _scroll?.FindChild("NoticeGrip", true, false)?.GetParent<Control>().Size.Y,
@@ -132,6 +142,13 @@ public partial class NextWorkbench
             frame.Revision != command.GetProperty("revision").GetInt64() ||
             NextBridge.Latest is not { } latest || latest.SessionId != frame.SessionId || latest.Revision != frame.Revision)
             return new { ok = false, reason = "stale UI frame" };
+        // A masked map remains mounted. Its controls cannot receive trial
+        // gestures until the curtain is gone and no confirmation covers it.
+        if (action is not ("capture" or "decorations") &&
+            (_privacy || _closing || _transitioning || _overlays.Concealed))
+            return new { ok = false, reason = "presentation unavailable" };
+        if (_overlays.Top == UiLayer.Confirmation && action is not ("capture" or "decorations" or "dismiss"))
+            return new { ok = false, reason = "confirmation open" };
         switch (action)
         {
             case "latency_arm" when ScrollReady() && GetWindow().HasFocus():
@@ -214,9 +231,13 @@ public partial class NextWorkbench
                 }
                 return new { ok = grip.GetGlobalRect().GetCenter().DistanceTo(to) < 1 };
             case "key" when ScrollReady():
-                return new { ok = Click(Key(command.GetProperty("text").GetString()!)) };
+                var named = Key(command.GetProperty("text").GetString()!);
+                return new { ok = named != null && _scroll!.AtlasPanel.IsAncestorOf(named)
+                    ? ActivateVisibleButton(named) : Click(named) };
             case "dismiss":
-                if (_scroll is { BetaLayerVisible: true }) _scroll.CloseOverlay();
+                if (_overlays.Top == UiLayer.Confirmation) return new { ok = _overlays.Back() };
+                if (MapNavigationOpen && _overlays.Top == UiLayer.Map) CloseMapNavigation();
+                else if (_scroll is { BetaLayerVisible: true }) _scroll.CloseOverlay();
                 else if (ReadingHistory) CloseHistory();
                 else if (_checkpointPanel.Visible) _checkpointPanel.Hide();
                 else if (_playerInfo.Dialog.Visible) _playerInfo.Dialog.Hide();
@@ -231,8 +252,7 @@ public partial class NextWorkbench
                     .FirstOrDefault(b => Visible(b) && !b.Disabled && b.HasMeta("native_value") &&
                         b.GetMeta("native_value").AsString() == value);
                 if (option is null) return new { ok = false, reason = "no enabled choice control" };
-                option.GrabFocus();
-                return new { ok = Click(option) && _submittedRevision == frame.Revision };
+                return new { ok = ActivateVisibleButton(option) && _submittedRevision == frame.Revision };
             case "choose":
                 return new { ok = false, reason = "native choice blocked by current surface", art = MediaPanelOpen,
                     atlas = Visible(_scroll?.AtlasPanel), checkpoint = _checkpointPanel.Visible };
@@ -240,14 +260,38 @@ public partial class NextWorkbench
                 _scroll!.TrialAdvance();
                 return new { ok = true, submitted = _submittedRevision == frame.Revision };
             case "atlas":
-                return new { ok = Click(_worldOpen) && _worldPage == WorldPage.Atlas };
+                if (MapNavigationOpen || Visible(_scroll?.AtlasPanel))
+                    return new { ok = _overlays.Top == (MapNavigationOpen ? UiLayer.Map : UiLayer.Menu) };
+                if (!ScrollReady() || _overlays.BlocksFloating) return new { ok = false };
+                var opener = _scroll!.FindChild(AtlasMenu(frame) ? "BetaAllActions" : "BetaMap", true, false);
+                return new { ok = ActivateVisibleButton(opener as Button) &&
+                    (MapNavigationOpen || Visible(_scroll.AtlasPanel)) };
             case "reading":
-                GoToWorld(WorldPage.Reading, true);
-                return new { ok = _worldPage == WorldPage.Reading };
+                if (MapNavigationOpen && _overlays.Top == UiLayer.Map)
+                    CloseMapNavigation();
+                else if (Visible(_scroll?.AtlasPanel) && _overlays.Top == UiLayer.Menu)
+                    _scroll!.CloseOverlay();
+                else if (Exploring && !_overlays.BlocksFloating)
+                    GoToWorld(WorldPage.Reading, true);
+                return new { ok = Visible(_scroll) && !_overlays.BlocksFloating && !MapNavigationOpen &&
+                    !Visible(_scroll?.AtlasPanel) && _worldPage == WorldPage.Reading };
             case "move":
                 int index = command.GetProperty("index").GetInt32();
+                if (MapNavigationOpen && _overlays.Top == UiLayer.Map)
+                {
+                    var destination = _mapNavigation.FindChild($"MapDestination_{index}", true, false) as Button
+                        ?? _mapNavigation.FindChild($"MapTool_{index}", true, false) as Button;
+                    if (destination == null || !destination.IsVisibleInTree() || destination.Disabled)
+                        return new { ok = false };
+                    destination.GrabFocus();
+                    await WaitForLayout(3);
+                    if (!MapNavigationOpen || _overlays.Top != UiLayer.Map || !ReferenceEquals(frame, _shown) ||
+                        CurrentCommandWait() != KeyOf(frame) || !IsInstanceValid(destination) ||
+                        !destination.HasFocus()) return new { ok = false };
+                    return new { ok = ActivateVisibleButton(destination) && _submittedRevision == frame.Revision };
+                }
                 if (_scroll is { } scroll && Visible(scroll.AtlasPanel))
-                    return new { ok = Click(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
+                    return new { ok = ActivateVisibleButton(scroll.AtlasPanel.FindChild($"ScrollExit_{index}", true, false) as Button)
                         && _submittedRevision == frame.Revision };
                 var button = _worldAtlas?.FindChild($"List_native_{index}", true, false) as Button;
                 return new { ok = _worldPage == WorldPage.Atlas && Click(button) &&
@@ -255,9 +299,7 @@ public partial class NextWorkbench
             case "save":
             case "load":
                 int slot = command.GetProperty("slot").GetInt32();
-                ConfirmationDialog? Confirmation() => _checkpointPanel.GetChildren().OfType<ConfirmationDialog>()
-                    .SingleOrDefault(window => window.Visible);
-                if (slot < 0 || _checkpointAction is not null || Confirmation() is not null ||
+                if (slot < 0 || _checkpointAction is not null || SheetOpen ||
                     !(Visible(_scroll) ? _scroll!.TrialOpenCheckpoint() : Click(_checkpoints)))
                     return new { ok = false, reason = "checkpoint toolbar unavailable" };
                 if (slot < _manualSlots.Length)
@@ -267,8 +309,9 @@ public partial class NextWorkbench
                 }
                 else _checkpointSlot.Value = slot;
                 RenderCheckpointPanel();
-                if (_checkpointSlot.Value != slot || !Click(action == "save" ? _saveCheckpoint : _readCheckpoint) ||
-                    (Confirmation() is { } dialog && !Click(dialog.GetOkButton())) || _checkpointAction is not { } pending)
+                if (_checkpointSlot.Value != slot || !ActivateVisibleButton(action == "save" ? _saveCheckpoint : _readCheckpoint) ||
+                    (_confirm.Visible && !ActivateVisibleButton(UiControl<Button>(_confirm, "ConfirmAction"))) ||
+                    _checkpointAction is not { } pending)
                     return new { ok = false, reason = "checkpoint action unavailable" };
                 var completed = await pending;
                 _checkpointPanel.Hide();

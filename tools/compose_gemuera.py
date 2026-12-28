@@ -13,6 +13,11 @@ import subprocess
 import struct
 import zlib
 
+try:
+    from .kojo_regex_overlay import REGEX_PATH, patch_regex
+except ImportError:
+    from kojo_regex_overlay import REGEX_PATH, patch_regex
+
 PIN = "ff3ce7e090f33c8f935878765e345e9cf1b8904c"
 THREAD = "Scripts/EmueraThread.cs"
 PRINT_INSTRUCTIONS = "Scripts/Emuera/GameProc/Function/Instraction.Child.cs"
@@ -23,7 +28,10 @@ DISPLAY_IMAGE = "Scripts/Emuera/GameView/ConsoleImagePart.cs"
 DISPLAY_SHAPE = "Scripts/Emuera/GameView/ConsoleShapePart.cs"
 DISPLAY_BOX = "Scripts/Emuera/GameView/ConsoleDivPart.cs"
 HOST = "Scripts/EmueraMain.cs"
+LAUNCHER = "Scripts/FirstWindow.cs"
 SURFACE = "Scripts/EmueraContent.cs"
+CANVAS = "Scripts/EmueraContent.Canvas.cs"
+ENGINE_UI = "Scripts/GenericUtils.cs"
 CONTENT = "Scripts/Emuera/Content/AppContents.cs"
 VARIABLE = "Scripts/Emuera/GameData/Variable/VariableToken.cs"
 SAVE = "Scripts/Emuera/GameData/Variable/VariableEvaluator.cs"
@@ -83,14 +91,14 @@ def patch_thread(text: str) -> str:
     # Mailbox initialization MUST precede the first advertised input request.
     marker = "ClearPendingInput();\n\t\tvar console = MinorShift.Emuera.GlobalStatic.Console;"
     text = replace_once(text, marker, marker +
-        "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Startup, \"session\");\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
+        "\n        NextBeginCheckpointSession();\n        EraTW.Next.GEmuera.ModHost.After(EraTW.Next.GEmuera.ModPoint.Startup, \"session\");\n        NextStartKojo();\n        EraTW.Next.GEmuera.NextBridge.Publish(console, true);")
     marker = "while(running)\n\t\t{\n\t\t\tskipflag = false;"
     text = replace_once(text, marker, marker + "\n            NextServiceCheckpoint(console);\n            NextServiceAgent(console); NextServiceMod(console);\n            NextObserveCheckpointWait(console);")
     text = replace_once(text, "if(console.IsWaitingInput)",
         "if(console.IsWaitingInput && NextInputMatches(nextInput, console))")
     marker = "\t\t\t\t\tint resultMouseButton = originalMouseButton;"
     text = replace_once(text, marker,
-        "\t\t\t\t\tif (NextConsumePrimitive(nextInput, console))\n"
+        "\t\t\t\t\tif (NextConsumePrimitive(nextInput, console) || NextConsumeKojo(nextInput))\n"
         "\t\t\t\t\t{\n\t\t\t\t\t\tconsumed = true;\n\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}\n" + marker)
     marker = '\t\t\t\t\tGodot.GD.PrintErr("[EmueraThread] Timer.Update failed: " + ex);\n\t\t\t\t}'
     text = replace_once(text, marker, marker + "\n                NextObserveCheckpointWait(console);"
@@ -135,6 +143,55 @@ def patch_thread(text: str) -> str:
         }
 \t}
 """)
+    return text
+
+
+def session_host(text: str) -> str:
+    """Retain the pinned session lifecycle. No console, overlays, or UI event sink."""
+    for statement in ("RuntimeDiagnosticsPanel.AttachFloatingTo(this);",
+                      "EmueraDebugDialogPanel.AttachTo(this);", "CreateStartupOverlay();",
+                      "ResolutionHelper.Apply();", "HideStartupOverlay();"):
+        text = replace_once(text, statement, "")
+    text = replace_between(text, "\t\t// Sprite debug viewer", '\t\tUpdateStartupStatus("Starting game...");', "")
+    text = replace_once(text, "ApplyLauncherDebugSettings();",
+                        "ApplyLauncherDebugSettings();\n\t\tdebugShowWindowOverride = false;")
+    return replace_once(text, "if (startupStatusLabel != null)\n\t\t\tstartupStatusLabel.Text = status;",
+                        "NextStartupStatus = status;")
+
+
+def game_audio(text: str) -> str:
+    """Reuse the pinned host's audio code, including channel notification semantics.
+
+    Extract only the nonvisual sound service into a Node. The old console cannot
+    be used as a sound player, even if its viewport is invisible.
+    """
+    def section(begin: str, end: str) -> str:
+        if text.count(begin) != 1 or text.count(end) != 1 or text.index(end) <= text.index(begin):
+            raise ValueError("Upstream audio service boundaries changed")
+        return text[text.index(begin):text.index(end)]
+
+    fields = section("\tAudioStreamPlayer bgmPlayer;", "\t// Rendered line indexes.")
+    reset = section("\tvoid ClearSessionAudioState()", "\tvoid ClearHtmlIslandControls()")
+    play = section("\tpublic void PlaySoundFile(string path, bool loop, int channel)", "\t// Drop unused CBG nodes")
+    play = replace_once(play, "StopContentInertia();", "")
+    play = replace_once(play, "bgmPlayer = new AudioStreamPlayer();",
+                        "bgmPlayer = new AudioStreamPlayer { Bus = EraTW.Next.GEmuera.PresentationBuses.Music };")
+    play = replace_once(play, "ResourceLoader.LoadThreadedRequest(resolved);",
+                        "ResourceLoader.LoadThreadedRequest(resolved, cacheMode: ResourceLoader.CacheMode.Ignore);")
+    publish = section("\tvoid PublishAudioPlaybackPositions()", "\t// Continue pointer tracking outside")
+    return ("using System;\nusing System.Collections.Generic;\nusing Godot;\nusing MinorShift.Emuera;\n"
+            "internal sealed partial class ModernGameAudio : Node\n{\n"
+            + fields + reset + play + publish + "}\n")
+
+
+def route_audio(text: str) -> str:
+    for method in ("PlaySoundFile", "StopSounds", "PlayBgmFile", "StopBgm", "SetSoundVolume",
+                   "SetBgmVolume", "PauseSoundChannel", "StopSoundChannel", "SetSoundChannelSpeed",
+                   "PauseBgm", "SetBgmSpeed"):
+        site = "EmueraContent.instance?." + method + "("
+        if site not in text:
+            raise ValueError("Upstream audio dispatch changed: " + method)
+        text = text.replace(site, "ModernGameAudio.Current?." + method + "(")
     return text
 
 
@@ -427,6 +484,34 @@ def agent_prompt_source(markdown: Path) -> bytes:
     ).encode("utf-8")
 
 
+def sync_existing_sources(host: Path, own: Path, old: dict, new: dict) -> bool:
+    """Fast path for edits to already validated, verbatim source copies in a private host."""
+    if old.keys() != new.keys():
+        return False
+    marker = host / MANIFEST
+    manifest = json.loads(marker.read_text('utf-8'))
+    changes = {}
+    for source in (name for name in new if new[name] != old[name]):
+        if source.startswith('integrations/gemuera/') and not source.startswith('integrations/gemuera/fixture/'):
+            name = 'Next/' + source.removeprefix('integrations/gemuera/')
+        elif source.startswith('packages/kojo-core/') and source.endswith('.cs'):
+            name = 'Next/kojo-core/' + source.removeprefix('packages/kojo-core/')
+            if (own / 'integrations/gemuera' / name[5:]).exists():
+                return False
+        else:
+            return False  # Includes core csproj: its TFM also changes the upstream project.
+        if not source.endswith(('.cs', '.csproj')) or manifest['files'].get(name) != old[source]:
+            return False
+        changes[name] = (own / source).read_bytes()
+        if digest(changes[name]) != new[source]:
+            raise ValueError(f'Source changed during sync: {source}')
+    for name, data in changes.items():
+        (host / name).write_bytes(data)
+        manifest['files'][name] = digest(data)
+    marker.write_text(json.dumps(manifest, sort_keys=True, indent=2), encoding='utf-8')
+    return True
+
+
 def compose(upstream: Path, own: Path) -> None:
     if __package__:
         from .mod_vm_hooks import EXTRA_PATHS, patch_mod_vm
@@ -438,7 +523,7 @@ def compose(upstream: Path, own: Path) -> None:
         raise ValueError(f"Expected gEmuera {PIN}, got {actual}")
     originals = {
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
-        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, CONTENT, VARIABLE, UTILS, READER, SURFACE, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, *EXTRA_PATHS, *N01_PATHS)
+        for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, LAUNCHER, ENGINE_UI, CONTENT, VARIABLE, UTILS, READER, SURFACE, CANVAS, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
     }
     desired: dict[str, bytes] = {}
     for path, raw in originals.items():
@@ -452,6 +537,8 @@ def compose(upstream: Path, own: Path) -> None:
             text = replace_once(text, 'FileStream file;', 'Stream file;')
         elif path in N01_PATHS:
             text = patch_n01(path, text)
+        elif path == REGEX_PATH:
+            text = patch_regex(text)
         elif path == SCRIPT:
             text = patch_kojo_script(text)
         elif path == BUFFER:
@@ -480,7 +567,12 @@ def compose(upstream: Path, own: Path) -> None:
         elif path == PRINT:
             text = patch_print(text)
         elif path == SURFACE:
+            desired["Next/ModernUI/Host/ModernGameAudio.Code.g.cs"] = game_audio(text).encode("utf-8")
             text = patch_surface(text)
+        elif path == CANVAS:
+            pass  # Restore any previously composed grid changes.
+        elif path == ENGINE_UI:
+            text = route_audio(text)
         elif path == CONTENT:
             text = patch_content(text)
         elif path == SAVE:
@@ -515,6 +607,10 @@ def compose(upstream: Path, own: Path) -> None:
             body = replace_once(body, 'EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);',
                                 'installMods();\n            EraTW.Next.GEmuera.NextBridge.LoadedSave(dataIndex);')
             text = text[:start] + body + text[end:]
+        elif path == LAUNCHER:
+            # Keep only the upstream session configuration API. The launcher is
+            # not patched or mounted, including when an old scene URL is used.
+            pass
         elif path == VARIABLE:
             text = patch_variable(text)
         elif path == UTILS:
@@ -532,6 +628,7 @@ def compose(upstream: Path, own: Path) -> None:
                 "stream = new FileStream(filepath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);",
                 "stream = new FileStream(uEmuera.Utils.ResolveExistingFilePath(filepath), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);")
         else:
+            text = session_host(text)
             marker = "bool useSessionIsolation = GenericUtils.GetRuntimeDiagnosticsConfig()?.MigrationSessionIsolationEnabled == true;"
             text = replace_once(text, marker,
                 "bool useSessionIsolation = EraTW.Next.GEmuera.NextBridge.Enabled || "
@@ -542,13 +639,48 @@ def compose(upstream: Path, own: Path) -> None:
             fence = "\t\tvoid setWait()\n\t\t{\n\t\t\tconsole.ReadAnyKey();"
             text = replace_once(text, fence, fence + "\n\t\t\tconsole.NextMarkActionEnd();")
         desired[path] = text.encode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8")
+    # Every supported route and both historic scene URLs resolve to a single
+    # workbench. Do not mount an upstream scene even for the initial frame.
+    for scene in ("project.godot", "first_window.tscn", "main.tscn"):
+        originals[scene] = subprocess.check_output(["git", "show", f"{PIN}:{scene}"], cwd=upstream)
+        if scene == "project.godot":
+            settings = replace_once(originals[scene].decode("utf-8"),
+                'run/main_scene="res://first_window.tscn"',
+                'run/main_scene="res://Next/NextWorkbench.tscn"')
+            # Import the composed player without starting upstream editor services.
+            desired[scene] = replace_once(settings,
+                'enabled=PackedStringArray("res://addons/gdUnit4/plugin.cfg", "res://addons/godot_mcp/plugin.cfg")',
+                'enabled=PackedStringArray()').encode("utf-8")
+        else:
+            desired[scene] = (own / "integrations/gemuera/NextWorkbench.tscn").read_bytes()
+    project = 'gemuera-c#.csproj'
+    originals[project] = subprocess.check_output(['git', 'show', f'{PIN}:{project}'], cwd=upstream)
+    host = originals[project].decode('utf-8')
+    core = own / 'packages/kojo-core'
+    core_project = core / 'EraTW.Next.KojoCore.csproj'
+    core_bytes = core_project.read_bytes()
+    if b'<TargetFramework>net9.0</TargetFramework>' in core_bytes:
+        host = replace_once(host, '<TargetFramework>net8.0</TargetFramework>',
+                            '<TargetFramework>net9.0</TargetFramework>')
+    desired[project] = replace_once(host, '</Project>', '''  <ItemGroup>
+    <Compile Remove="Next/kojo-core/**;Next/**/bin/**;Next/**/obj/**" />
+    <ProjectReference Include="Next/kojo-core/EraTW.Next.KojoCore.csproj" />
+  </ItemGroup>
+</Project>''').encode('utf-8')
+    desired['Next/kojo-core/' + core_project.name] = core_bytes
+    for file in sorted(core.rglob('*.cs'), key=lambda p: p.relative_to(core).as_posix()):
+        relative = file.relative_to(core)
+        if file.is_file() and not {'bin', 'obj'}.intersection(relative.parts):
+            desired['Next/kojo-core/' + relative.as_posix()] = file.read_bytes()
     overlay = own / "integrations/gemuera"
-    for file in sorted(overlay.rglob("*")):
-        if not file.is_file():
+    desired["Next/AgentPrompt.Default.g.cs"] = agent_prompt_source(overlay / 'agent.md')
+    for file in sorted(overlay.rglob("*"), key=lambda p: p.relative_to(overlay).as_posix()):
+        rel = file.relative_to(overlay)
+        if not file.is_file() or {'bin', 'obj'}.intersection(rel.parts):
             continue
-        relative = file.relative_to(overlay).as_posix()
-        if relative == "agent.md":
-            desired["Next/AgentPrompt.Default.g.cs"] = agent_prompt_source(file)
+        relative = rel.as_posix()
+        if relative == 'agent.md' or (rel.parts[0] in ('KojoHost', 'N01Compat') and file.suffix != '.cs'):
+            continue
         data = file.read_bytes()
         if relative.startswith("fixture/"):
             data = data.decode("utf-8-sig").replace("\r\n", "\n").encode("utf-8-sig")

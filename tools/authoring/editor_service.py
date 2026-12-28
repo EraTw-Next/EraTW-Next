@@ -19,6 +19,7 @@ from .__main__ import dispatch
 from .document import AuthoringError, Edit
 from .publication import publish_new
 from .workspace import Workspace
+from . import conservation, validation
 
 
 _MARKER = {"format": "eratw-next-editor-project", "version": 1}
@@ -134,19 +135,42 @@ class EditorService:
                                    "message": str(error)})
         return {"files": files, "errors": errors, "validation": "lexical-only"}
 
-    def _publish_member(self, path: str, data: bytes, *, allow_image=False) -> dict:
+    def import_selected(self, path, source_path, data, expected_revision):
+        """Local file picker or fixed-source adapter only, never a request method."""
+        self._write_gate()
+        _, kind = self._member(path, allow_image=True)
+        if len(data) > (12 if kind == 'resource_image' else 64) * 1024 * 1024:
+            raise AuthoringError('resource', 'Import content exceeds its supported size.')
+        if sha256(data).hexdigest() != expected_revision:
+            raise AuthoringError('conflict', 'The selected source changed before import.')
+        return self._publish_member(path, data, allow_image=True, source_path=source_path)
+
+    def _publish_member(self, path: str, data: bytes, *, allow_image=False, source_path=None) -> dict:
         target, kind = self._member(path, allow_image=allow_image)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target, _ = self._member(path, allow_image=allow_image)
-        temporary = self.workspace._write_temporary(target.parent, data)
-        try:
-            publish_new(temporary, target)
-        except FileExistsError as exc:
-            raise AuthoringError("exists", "Document already exists; read and propose edits instead.") from exc
-        finally:
-            temporary.unlink(missing_ok=True)
-        return {"path": path, "kind": kind, "revision": sha256(data).hexdigest(),
-                "size": len(data), "writes": True}
+        with self.workspace._lock(path) as metadata:
+            if target.exists():
+                raise AuthoringError('exists', 'Document already exists; read and propose edits instead.')
+            record = conservation.binding(self.workspace, path)
+            if (allow_image and kind in ('story', 'erb') and not record
+                    and (record is None or source_path is not None)):
+                # An import establishes the source, never an approval of later edits.
+                report = validation.validate_candidate(self.workspace, path, data, 'missing', 'import')
+                report.require()
+                conservation.pin_original(self.workspace, metadata, path, data, source_path)
+                report['mode'] = 'faithful'
+            else:
+                report = validation.save_report(self.workspace, path, None, data)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target, _ = self._member(path, allow_image=allow_image)
+            temporary = self.workspace._write_temporary(target.parent, data)
+            try:
+                publish_new(temporary, target)
+            except FileExistsError as exc:
+                raise AuthoringError('WRITE_CONFLICT', 'Document appeared during creation.') from exc
+            finally:
+                temporary.unlink(missing_ok=True)
+            return {'path': path, 'kind': kind, 'revision': report['revision'],
+                    'size': len(data), **self.workspace.verified(path, data, report)}
 
     def _create(self, path: str, text: str) -> dict:
         if not isinstance(text, str):
@@ -225,7 +249,9 @@ class EditorService:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             raise AuthoringError("exists", "Package destination already exists.")
-        with TemporaryDirectory(prefix="author-mod-", dir=destination.parent) as folder:
+        report = validation.publication(self.workspace, receipt['files'])
+        report.require()
+        with TemporaryDirectory(prefix='author-mod-', dir=destination.parent) as folder:
             staged = Path(folder) / "package"
             staged.mkdir()
             for relative, expected in receipt["files"].items():
@@ -236,15 +262,35 @@ class EditorService:
                 target = staged / relative[len(package) + 1:]
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
+            if receipt['kind'] == 'rules':
+                from tools.n01.rule_pack import _manifest, _rules
+                try:
+                    _, functions = _manifest((staged / 'manifest.json').read_bytes())
+                    _rules((staged / 'rules.erb').read_bytes(), functions)
+                except (ValueError, OSError) as error:
+                    report.problem(error, package + '/rules.erb')
+                    report.require()
             try:
                 publish_new(staged, self.workspace.path(output))
             except FileExistsError as exc:
                 raise AuthoringError("exists", "Package destination appeared during export.") from exc
-        return {**receipt, "output": str(destination), "status": "candidate_exported",
+        for relative, revision in receipt['files'].items():
+            if sha256((destination / relative[len(package) + 1:]).read_bytes()).hexdigest() != revision:
+                raise AuthoringError('WRITE_CONFLICT', 'Mod readback mismatch.')
+        report['writes'] = True
+        return {**receipt, 'output': str(destination), 'status': 'candidate_exported',
+                'writes': True, 'validation': report,
                 "runtime_ready": False, "behavior": "unverified"}
 
     def _proposal(self, path: str, expected_revision: str, edits: list[dict],
                   encoding: str | None = None) -> dict:
+        value, identity = self._prepare(path, expected_revision, edits, encoding)
+        report = validation.validate_candidate(self.workspace, path, value.data, expected_revision, 'free')
+        return {'path': path, 'changed': value.changed, 'before_revision': value.before_revision,
+                'after_revision': value.after_revision, 'proposal_id': identity,
+                'diff': value.diff, **report, 'validation': report}
+
+    def _prepare(self, path, expected_revision, edits, encoding):
         self._document(path)
         if not isinstance(expected_revision, str) or not isinstance(edits, list):
             raise AuthoringError("request", "A source revision and source-range edits are required.")
@@ -258,15 +304,12 @@ class EditorService:
                               "after_revision": value.after_revision,
                               "edits": [asdict(item) for item in parsed]},
                              ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        return {"path": path, "changed": value.changed, "revision": value.after_revision,
-                "before_revision": value.before_revision, "after_revision": value.after_revision,
-                "proposal_id": sha256(payload.encode("utf-8")).hexdigest(),
-                "diff": value.diff, "writes": False, "syntax_validation": "not-performed"}
+        return value, sha256(payload.encode('utf-8')).hexdigest()
 
     def _apply(self, path: str, expected_revision: str, edits: list[dict], proposal_id: str,
                encoding: str | None = None) -> dict:
-        proposal = self._proposal(path, expected_revision, edits, encoding)
-        if proposal["proposal_id"] != proposal_id:
+        _, identity = self._prepare(path, expected_revision, edits, encoding)
+        if identity != proposal_id:
             raise AuthoringError("conflict", "Proposal identity changed; review the actual new diff.")
         result = dispatch(self.workspace, {"operation": "apply", "path": path, "encoding": encoding,
                                            "expected_revision": expected_revision, "edits": edits})
@@ -304,6 +347,13 @@ class EditorService:
             "read_resource": self._read_resource, "inspect_mod_files": self._mod_files, "export_mod": self._export_mod,
         }
         try:
+            if operation in {'check', 'summary'}:
+                if operation == 'summary' and self.workspace.path(args['path']).is_dir():
+                    if any(part.casefold() in _EXCLUDED for part in args['path'].split('/')):
+                        raise AuthoringError('path', 'Choose an authorized candidate directory.')
+                else:
+                    self._document(args['path'])
+                return dispatch(self.workspace, {'operation': operation, **args})
             if operation in methods:
                 return methods[operation](**args)
             if operation in {"restore", "recoveries", "read_recovery", "recover"}:

@@ -66,7 +66,9 @@ class StageTests(unittest.TestCase):
         self.put("project", "Next/AgentPrompt.Default.g.cs",
                  s.agent_prompt_source(s.ROOT / "integrations/gemuera/agent.md"))
         self.put("project", "project.godot",
-                 b'[application]\nconfig/name="Original structural test"\n[dotnet]\nproject/assembly_name="gemuera-c#"\n')
+                 b'[application]\nrun/main_scene="res://Next/NextWorkbench.tscn"\nconfig/name="Original structural test"\n[dotnet]\nproject/assembly_name="gemuera-c#"\n')
+        for alias in ("first_window.tscn", "main.tscn"):
+            self.put("project", alias, (project / "Next/NextWorkbench.tscn").read_bytes())
         managed = {p.relative_to(project).as_posix(): s.digest(p)
                    for p in (project / "Next").rglob("*") if p.is_file()}
         self.put("project", ".next-overlay.json", s.encoded({"upstream": s.PIN, "files": managed}))
@@ -456,17 +458,18 @@ exit $code
         self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
         self.assertFalse(self.target.exists())
 
-    def test_missing_editor_plugin_is_recorded_but_runtime_autoload_is_required(self):
+    def test_editor_startup_plugin_is_blocked_and_missing_resources_are_reported(self):
         project = self.sources["project"] / "project.godot"
-        project.write_bytes(project.read_bytes() +
+        original = project.read_bytes()
+        project.write_bytes(original +
             b'\n[editor_plugins]\nenabled=PackedStringArray("res://addons/absent/plugin.cfg")\n')
         self.approve()
         before = project.read_bytes()
         report = self.run_stage()
-        self.assert_code(report, 0)
+        self.assert_code(report, 2, "unsafe-entry")
         self.assertIn("missing-editor-plugin", {x["code"] for x in report["build_notes"]})
         self.assertEqual(before, project.read_bytes())
-        project.write_bytes(before + b'\n[autoload]\nRequired="*res://addons/absent/plugin.cfg"\n')
+        project.write_bytes(original + b'\n[autoload]\nRequired="*res://addons/absent/plugin.cfg"\n')
         self.approve()
         self.assert_code(self.run_stage(apply=True), 2, "missing-resource")
         self.assertFalse(self.target.exists())

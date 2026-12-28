@@ -18,6 +18,7 @@ import struct
 import sys
 
 from tools.compose_gemuera import PIN, agent_prompt_source, fixture_image
+from tools.modern_entry import verify_modern_entries
 
 # Development admission, NOT the identity of a later integrated executable.
 BASELINE = "e1f3bd4edc725a2a1005b22a3324f3bad738a1ee"
@@ -309,6 +310,10 @@ def check_project(source: Path, files: dict, errors: list[dict], build_notes: li
     require(files, ["project.godot", ".next-overlay.json", "Next/NextWorkbench.tscn",
                     f"{BUILD}/{ASSEMBLY}.dll", f"{BUILD}/{ASSEMBLY}.deps.json",
                     f"{BUILD}/GodotSharp.dll", f"{BUILD}/GEmuera.Core.dll"], "project", errors)
+    try:
+        verify_modern_entries(source)
+    except (OSError, ValueError) as error:
+        errors.append({"code": "unsafe-entry", "item": "project", "detail": str(error)})
     # Reuse the actual overlay and original fixture, including its BOM rule.
     expected = {}
     for path in sorted((ROOT / "integrations/gemuera").rglob("*")):

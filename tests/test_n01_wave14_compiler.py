@@ -140,6 +140,18 @@ class Wave14CompilerTests(unittest.TestCase):
                          (Slot('Cube', (Index(Slot('Sheet', (0,))), 1, 0)),
                           (256, 0, 0, 0, 0)))
 
+        private = compile_unit(
+            '场景 PrivateFill\n'
+            '私有 DYNAMIC Matrix, 2, 3\n'
+            '写整数列 Matrix:0:0, 1, 2, 3\n'
+            '返回 0\n',
+            author=True)
+        self.assertFalse(private.issues, private.issues)
+        private_store, = [op for op in private.ops if op.kind == 'integer-list-store']
+        self.assertEqual(private_store.value[0].bank.casefold(), 'matrix')
+        self.assertEqual(private_store.value[0].indices, (0, 0))
+        self.assertEqual(private_store.value[1], (1, 2, 3))
+
     def test_cube_row_and_rank_two_rejections(self):
         cases = (
             '@Work\n#DIM Sheet\nCube:Sheet:1:1 = 1, 2\nRETURN\n',

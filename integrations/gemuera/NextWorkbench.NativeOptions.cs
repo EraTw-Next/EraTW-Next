@@ -97,7 +97,7 @@ public partial class NextWorkbench
 
     private bool DismissOtherNativeOptions()
     {
-        if (_worldPage != WorldPage.People || NativeSurfaceActive ||
+        if (_worldPage != WorldPage.People ||
             !GodotObject.IsInstanceValid(_otherNativeOptions) ||
             _otherNativeOptions is not { ButtonPressed: true } toggle || !toggle.IsVisibleInTree() ||
             !GodotObject.IsInstanceValid(_nativeOptionsCard) || !_nativeOptionsCard.IsVisibleInTree())
@@ -117,7 +117,7 @@ public partial class NextWorkbench
     private NativeFrame? LiveNativeOptions()
     {
         var live = NextBridge.Latest;
-        return _worldPage == WorldPage.People && !NativeSurfaceActive && !ReadingHistory && !EditingPalette &&
+        return _worldPage == WorldPage.People && !ReadingHistory && !EditingPalette &&
             !_transitioning && !_closing && _nativeOptionsCard.IsVisibleInTree() &&
             live is { Ended: false, RequestId: >= 0, DecisionId: { } decision, Region.Status: "observed" } &&
             _shown?.SessionId == live.SessionId && _shown.RequestId == live.RequestId && _shown.Revision == live.Revision &&
@@ -189,7 +189,7 @@ public partial class NextWorkbench
     {
         if (!GodotObject.IsInstanceValid(_otherNativeOptions)) return;
         const int shownLimit = 8;
-        var live = !_originalWorld && _worldPage == WorldPage.People && !NativeSurfaceActive &&
+        var live = !_originalWorld && _worldPage == WorldPage.People &&
             _shown is { Ended: false, RequestId: >= 0, DecisionId: not null, Region.Status: "observed" } ? _shown : null;
         var observed = live?.Region?.Candidates.Where(c => c.Kind == "command" &&
             c.Source.Function == "SHOW_USERCOM" && !string.IsNullOrEmpty(c.Source.Revision) &&

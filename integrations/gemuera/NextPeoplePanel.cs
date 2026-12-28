@@ -12,13 +12,49 @@ internal sealed record PersonRelationships(long? Affection, long? Trust);
 internal sealed record SeenPerson(string Id, string Name, string? Role, string? VisibleState,
     PersonRelationships? Relationships = null);
 
+// One observation, shared by the atlas links and the roster. No command or
+// wait identity is retained here; each surface still validates its own input.
+internal sealed class VisibleRoster
+{
+    internal IReadOnlyList<SeenPerson> People { get; }
+    internal IReadOnlyDictionary<string, SeenPerson> ById { get; }
+    private readonly IReadOnlyDictionary<string, int> _ranks;
+
+    internal VisibleRoster(IEnumerable<SeenPerson> people)
+    {
+        People = UniquePeople(people);
+        ById = People.ToDictionary(person => person.Id, StringComparer.Ordinal);
+        _ranks = NamesakeRanks(People);
+    }
+
+    private static SeenPerson[] UniquePeople(IEnumerable<SeenPerson> people) => people
+        .Where(person => !string.IsNullOrWhiteSpace(person.Id))
+        .GroupBy(person => person.Id, StringComparer.Ordinal).Where(group => group.Count() == 1)
+        .Select(group => group.Single()).ToArray();
+
+    private static Dictionary<string, int> NamesakeRanks(IEnumerable<SeenPerson> people)
+    {
+        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var group in people.GroupBy(person => person.Name.Trim(), StringComparer.Ordinal))
+        {
+            if (group.Count() < 2) continue;
+            int number = 0;
+            foreach (var person in group.OrderBy(person => person.Id, StringComparer.Ordinal))
+                ranks.Add(person.Id, ++number);
+        }
+        return ranks;
+    }
+
+    internal string NamesakePrefix(string id) =>
+        _ranks.TryGetValue(id, out int number) ? "同名" + number.ToString(CultureInfo.InvariantCulture) + " · " : "";
+}
+
 public partial class NextPeoplePanel : VBoxContainer
 {
     private static readonly Color Night = new("#152327"), Paper = new("#f2e6d0");
     private static readonly Color Mist = new("#b4c6c0"), Copper = new("#e4b982"), Line = new("#3c5659");
     private readonly Dictionary<string, Button> _buttons = new(StringComparer.Ordinal);
-    private Dictionary<string, SeenPerson> _visible = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _namesakes = new(StringComparer.Ordinal);
+    private VisibleRoster _snapshot = new([]);
     private Guid _session;
     private WorkbenchSurface.ButtonSkin _rows = null!;
     private string? _paintedSelection;
@@ -161,33 +197,16 @@ public partial class NextPeoplePanel : VBoxContainer
     }
 
     internal void Present(Guid session, IReadOnlyList<SeenPerson> people, string? nativeTarget,
+        string? originalPortraitId = null) => Present(session, new VisibleRoster(people), nativeTarget, originalPortraitId);
+
+    internal void Present(Guid session, VisibleRoster snapshot, string? nativeTarget,
         string? originalPortraitId = null)
     {
-        _originalPortraitId = originalPortraitId;
-        if (_session != session)
-        {
-            _session = session;
-            InspectedId = null;
-            if (GetViewport().GuiGetFocusOwner() is { } owner && _roster.IsAncestorOf(owner)) _heading.GrabFocus();
-            foreach (var stale in _buttons.Values) { _roster.RemoveChild(stale); stale.QueueFree(); }
-            _buttons.Clear();
-        }
-        var ordered = UniquePeople(people);
-        _visible = ordered.ToDictionary(person => person.Id, StringComparer.Ordinal);
-        _namesakes.Clear();
-        foreach (var (id, rank) in NamesakeRanks(ordered)) _namesakes.Add(id, rank);
+        SyncIdentities(session, snapshot);
         _nativeTarget = nativeTarget;
-        if (InspectedId is not null && !_visible.ContainsKey(InspectedId)) InspectedId = null;
-        foreach (var id in _buttons.Keys.Where(id => !_visible.ContainsKey(id)).ToArray())
-        {
-            var row = _buttons[id];
-            if (row.HasFocus()) _heading.GrabFocus();
-            _roster.RemoveChild(row);
-            row.QueueFree();
-            _buttons.Remove(id);
-        }
+        _originalPortraitId = originalPortraitId;
         int index = 0;
-        foreach (var person in ordered)
+        foreach (var person in snapshot.People)
         {
             if (!_buttons.TryGetValue(person.Id, out var row))
             {
@@ -210,9 +229,35 @@ public partial class NextPeoplePanel : VBoxContainer
         RefreshDetails();
     }
 
+    // Hidden dossiers must forget departed identities immediately. Building
+    // rows, projecting details and displaying portraits can wait until entry.
+    internal void SyncIdentities(Guid session, VisibleRoster snapshot)
+    {
+        _originalPortraitId = null;
+        if (_session != session)
+        {
+            _session = session;
+            InspectedId = null;
+            if (GetViewport().GuiGetFocusOwner() is { } owner && _roster.IsAncestorOf(owner)) _heading.GrabFocus();
+            foreach (var stale in _buttons.Values) { _roster.RemoveChild(stale); stale.QueueFree(); }
+            _buttons.Clear();
+        }
+        _snapshot = snapshot;
+        _nativeTarget = null;
+        if (InspectedId is not null && !_snapshot.ById.ContainsKey(InspectedId)) InspectedId = null;
+        foreach (var id in _buttons.Keys.Where(id => !_snapshot.ById.ContainsKey(id)).ToArray())
+        {
+            var row = _buttons[id];
+            if (row.HasFocus()) _heading.GrabFocus();
+            _roster.RemoveChild(row);
+            row.QueueFree();
+            _buttons.Remove(id);
+        }
+    }
+
     internal bool Inspect(string id, bool focus)
     {
-        if (!_visible.ContainsKey(id) || !_buttons.TryGetValue(id, out var row) || !row.IsVisibleInTree())
+        if (!_snapshot.ById.ContainsKey(id) || !_buttons.TryGetValue(id, out var row) || !row.IsVisibleInTree())
             return false;
         InspectedId = id;
         RefreshDetails();
@@ -221,30 +266,9 @@ public partial class NextPeoplePanel : VBoxContainer
         return true;
     }
 
-    internal static SeenPerson[] UniquePeople(IEnumerable<SeenPerson> people) => people
-        .Where(person => !string.IsNullOrWhiteSpace(person.Id))
-        .GroupBy(person => person.Id, StringComparer.Ordinal).Where(group => group.Count() == 1)
-        .Select(group => group.Single()).ToArray();
+    private string NamesakePrefix(SeenPerson person) => _snapshot.NamesakePrefix(person.Id);
 
-    internal static Dictionary<string, int> NamesakeRanks(IEnumerable<SeenPerson> people)
-    {
-        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var group in people.GroupBy(person => person.Name.Trim(), StringComparer.Ordinal))
-        {
-            if (group.Count() < 2) continue;
-            int number = 0;
-            foreach (var person in group.OrderBy(person => person.Id, StringComparer.Ordinal))
-                ranks.Add(person.Id, ++number);
-        }
-        return ranks;
-    }
-
-    internal static string NamesakePrefix(string id, IReadOnlyDictionary<string, int> ranks) =>
-        ranks.TryGetValue(id, out int number) ? "同名" + number.ToString(CultureInfo.InvariantCulture) + " · " : "";
-
-    private string NamesakePrefix(SeenPerson person) => NamesakePrefix(person.Id, _namesakes);
-
-    internal string? ObservedDisplayName(string id) => _visible.TryGetValue(id, out var person)
+    internal string? ObservedDisplayName(string id) => _snapshot.ById.TryGetValue(id, out var person)
         ? NamesakePrefix(person) + person.Name : null;
 
     private void UpdateRowIdentity(SeenPerson person, Button row)
@@ -264,14 +288,14 @@ public partial class NextPeoplePanel : VBoxContainer
 
     private void RefreshDetails()
     {
-        var inspected = InspectedId is not null ? _visible.GetValueOrDefault(InspectedId) : null;
+        var inspected = InspectedId is not null ? _snapshot.ById.GetValueOrDefault(InspectedId) : null;
         bool originalPortrait = _portrait.ShowOriginal(inspected is not null && inspected.Id == _originalPortraitId);
         FitPortraitComposition();
-        var target = _nativeTarget is not null ? _visible.GetValueOrDefault(_nativeTarget) : null;
+        var target = _nativeTarget is not null ? _snapshot.ById.GetValueOrDefault(_nativeTarget) : null;
         _context.Text = inspected is null ? "只读查看" : $"正在查看 · {inspected.Role ?? "身份未确认"}";
         if (originalPortrait) _context.Text += " · 原创立绘样例";
         _name.Text = inspected is not null ? NamesakePrefix(inspected) + inspected.Name :
-            _visible.Count == 0 ? "此处没有可见人物" : "选择一位同场人物";
+            _snapshot.ById.Count == 0 ? "此处没有可见人物" : "选择一位同场人物";
         _state.Text = inspected is null ? "—" : inspected.VisibleState ?? "未观察到状态";
         var relationships = inspected?.Relationships;
         _relationships.Visible = relationships is not null;
@@ -285,7 +309,7 @@ public partial class NextPeoplePanel : VBoxContainer
             foreach (var entry in _buttons.Where(entry => entry.Key == InspectedId || entry.Key == _paintedSelection))
             {
                 _rows.Apply(entry.Value, entry.Key == InspectedId);
-                if (_visible.TryGetValue(entry.Key, out var person)) UpdateRowIdentity(person, entry.Value);
+                if (_snapshot.ById.TryGetValue(entry.Key, out var person)) UpdateRowIdentity(person, entry.Value);
             }
             _paintedSelection = InspectedId;
         }

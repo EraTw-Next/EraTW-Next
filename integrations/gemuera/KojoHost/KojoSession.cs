@@ -1,0 +1,857 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using EraTW.Next.KojoCore;
+
+namespace EraTW.Next.GEmuera;
+
+internal interface IPinnedEffect : IAtomicHost
+{
+    bool Allows(DataRef source);
+}
+
+internal interface IArtEffect : IAtomicHost
+{
+    ServiceResult Present(PackageKey route, DataRef source, object activation, ReadOnlySpan<Value> args);
+    void Clear();
+}
+
+internal interface IHtmlTags
+{
+    string[]? SplitTags(string source);
+}
+
+// The host supplies resolved, typed endpoints, not a lookup by script/builtin name.
+// A scheduler wait is outside IAtomicHost: it owns input presentation until Resume.
+internal sealed class KojoSession : IAtomicHost, ICorePorts, ICoreDispatch
+{
+    private const string Violation = "BRIDGE_ATOMIC_VIOLATION";
+    private readonly object gate = new();
+    private readonly int ownerThread = Environment.CurrentManagedThreadId;
+    private CoreProgram program;
+    private readonly IArtEffect? art;
+    private readonly Dictionary<uint, string> system = new();
+    private readonly List<uint> dispatch = new();
+    private bool graphReady = true;
+    private PackageKey? activeRoute;
+    internal PackageSession? StagePackage() => routes.Package?.Stage();
+    private readonly ulong session;
+    private readonly RouteDispatch routes;
+    private readonly CompatDispatch compat;
+    private readonly ICorePorts ports;
+    private readonly Dictionary<uint, (IAtomicHost Endpoint, bool CrossesBridge)> services = new();
+    private readonly Func<long> nativeRequest;
+    private Execution execution;
+    private ulong epoch = 1, lastInvocation, completed;
+    private uint parents, executionParents, atomicDepth, bridgeDepth;
+    private bool running, violated;
+    private ServiceResult lastResult;
+    private uint lastCapability;
+
+    internal KojoSession(ulong session, CoreProgram program, RouteDispatch routes, CompatDispatch compat,
+        ICorePorts ports, IEnumerable<KeyValuePair<Binding, IAtomicHost>> approved, Func<long> nativeRequest)
+    {
+        this.session = session;
+        this.program = program;
+        this.routes = routes;
+        activeRoute = routes.Package?.Title;
+        this.compat = compat;
+        this.ports = ports;
+        this.nativeRequest = nativeRequest;
+        foreach (var (binding, endpoint) in approved)
+        {
+            // Mode 1 covers both Read (bit 0) and Pure (bit 2); the verifier
+            // enforces the specific operation against the trusted descriptor.
+            int permission = binding.Mode switch { 1 => 5, 2 or 3 => 2, 4 or 6 or 7 => 4, _ => 0 };
+            if (binding.Id == 0 || (binding.Permission & permission) == 0 || endpoint is null ||
+                routes.Package is { } package && (binding.Id > package.Grants.Count ||
+                    package.Grants[(int)binding.Id - 1] != binding) ||
+                !services.TryAdd(binding.Id, (endpoint, binding.Mode is 2 or 3 or 4)))
+                throw new CoreException("CAPABILITY_DENIED");
+            if (endpoint is IArtEffect display) art = display;
+        }
+        execution = new(program, this, this, epoch);
+        if (routes.Package is { } mounted)
+            foreach (var grant in mounted.Grants)
+            {
+                string name = mounted.Name(grant);
+                if (name.StartsWith("system.", StringComparison.Ordinal))
+                {
+                    if (routes.Gate == null || services.ContainsKey(grant.Id)) throw new CoreException("CAPABILITY_DENIED");
+                    system.Add(grant.Id, name);
+                }
+                if (grant.Mode == 5 && PackageSession.IsDispatch(name)) dispatch.Add(grant.Id);
+                if (name.StartsWith("frame.", StringComparison.Ordinal) &&
+                    !services.TryAdd(grant.Id, (new FrameEndpoint(this, grant, name), false)))
+                    throw new CoreException("CAPABILITY_DENIED");
+            }
+    }
+
+    // A physical entry includes the record number (several functions may share a page).
+    // Neither a page eviction nor a recursive call resets static storage. A dynamic
+    // bank is reachable only through the opaque activation of its executing frame.
+    private readonly Dictionary<NodeRef, Dictionary<long, Value[]>> statics = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Dictionary<long, Value[]>> dynamics = new();
+
+    // A card REF carries no copied value. Only the two audited ERH endpoints
+    // can dereference it, and the activation owns the lifetime of the binding.
+    private sealed record CardLoan(long Number, bool Formal, uint Read, uint Write);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, CardLoan> cardLoans = new();
+
+    private sealed class FrameEndpoint(KojoSession session, Binding grant, string name) : IAtomicHost
+    {
+        private readonly string action = name.Split('.')[3];
+        private readonly byte kind = name.Split('.')[2] == "s" ? (byte)2 : (byte)1;
+
+        public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
+        {
+            ServiceResult denied = new(1, default, "CAPABILITY_DENIED");
+            if (grant.Id != capability || session.Depth == 0 || args.Length < 3 ||
+                args[0] is not { Kind: 1, Scalar: >= 1 and <= 512 } || args[1] is not { Kind: 1, Scalar: >= 1 } ||
+                args[1].Scalar > grant.Limit)
+                return denied;
+            long id = args[0].Scalar;
+            int size = (int)args[1].Scalar;
+            if (id <= 2 && (grant.Mode != 3 || id != kind)) return denied;
+            long index = args[2].Scalar;
+            if (action == "offset")
+            {
+                if (args is not [_, _, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }] || index <= 0 || size % index != 0)
+                    return denied;
+                long row = args[3].Scalar, col = args[4].Scalar;
+                if (row < 0 || row >= size / index || col < 0 || col >= index) return new(2, default, "HOST_FAULT");
+                return new(0, Value.I64(row * index + col), "OK");
+            }
+            // Endpoints include size; the head itself must denote a real cell.
+            // Carry the two 10-bit endpoints and exact flag in a value, never
+            // in mutable session scratch: evaluating the needle can re-enter.
+            if (action == "range")
+            {
+                if (args is not [_, _, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }, { Kind: 1 }] ||
+                    index < 0 || index > size || args[3].Scalar < 0 || args[3].Scalar > size ||
+                    args[5].Scalar < 0 || args[5].Scalar >= size) return denied;
+                return new(0, Value.I64(index | (args[3].Scalar << 10) | (args[4].Scalar == 0 ? 0L : 1L << 20)), "OK");
+            }
+            bool search = action is "match" or "find" or "last";
+            if (action is "bind" or "lend")
+            {
+                if (args is not [_, _, { Kind: 1 }, { Kind: 1 }] || grant.Permission != 2) return denied;
+            }
+            else if (search)
+            {
+                if (args.Length != 4 || args[2].Kind != 1 || args[3].Kind != kind ||
+                    index < 0 || index >= (1L << 21) || (index & 1023) > size || ((index >> 10) & 1023) > size)
+                    return denied;
+            }
+            else if (action == "remove")
+            {
+                if (grant.Permission != 2 || args is not [_, _, { Kind: 1 }, { Kind: 1 }]) return denied;
+                // Process.ScriptProc casts both operands before the sign checks.
+                int start = unchecked((int)index), count = unchecked((int)args[3].Scalar);
+                if (start < 0 || count < 0) return new(2, default, "HOST_FAULT");
+                if (count == 0) return new(0, default, "OK");
+                // RemoveArray checks integer start explicitly; dense strings use
+                // Array.Copy for the prefix, so start == size is legal for text.
+                if (start > size || start == size && kind == 1 || count > int.MaxValue - start)
+                    return new(2, default, "HOST_FAULT");
+                index = start;
+            }
+            else if (action == "html")
+            {
+                if (kind != 2 || session.ports is not IHtmlTags || args is not [_, _, { Kind: 2, Text: not null }])
+                    return denied;
+            }
+            else if (action == "split")
+            {
+                if (args is not [_, _, { Kind: 2, Text: not null }, { Kind: 2, Text: { Length: > 0 } }]) return denied;
+            }
+            else if (args[2].Kind != 1 || index < 0 || index >= size ||
+                     action != "get" && args[^1].Kind != kind ||
+                     action == "fill" && (args[3].Scalar <= 0 || args[3].Scalar > size - index)) return denied;
+
+            var (entry, activation) = session.execution.FrameOwner(capability);
+            Dictionary<long, Value[]> banks;
+            if (grant.Mode == 2) banks = session.dynamics.GetOrCreateValue(activation);
+            else
+            {
+                if (!session.statics.TryGetValue(entry, out var owned)) session.statics.Add(entry, owned = new());
+                banks = owned;
+            }
+            if (action == "lend" && id == 512 && grant.Mode == 2 && kind == 1 && size == 1 &&
+                session.routes.Package is { } package && package.ExecutedSource(session.execution.EffectSource(capability)) is
+                { Path: "ERB/コマンド関連/COMF/日常系/DANMAKU.ERB", First: 89 } site)
+            {
+                if (site.Digest != "79c7dee36e4b399323a3d63451c0fec4e915d6d8f86fc2a8b1d2e82f79372c65" ||
+                    site.Last != 89 || site.Start != 2690 || site.Stop != 2727) return denied;
+                uint read = 0, write = 0;
+                foreach (var b in package.Grants)
+                {
+                    if (b.Mode == 1 && b.Permission == 1 && package.Name(b) == "erh.CARD_TRIGGER_DUMMY") read = b.Id;
+                    if (b.Mode == 3 && b.Permission == 2 && package.Name(b) == "write.erh.CARD_TRIGGER_DUMMY") write = b.Id;
+                }
+                if (index != 0 || args[3].Scalar != 0 || !session.services.ContainsKey(read) || !session.services.ContainsKey(write)
+                    || banks.ContainsKey(id) || !session.cardLoans.TryAdd(activation, new(id, false, read, write))) return denied;
+                return new(0, default, "OK");
+            }
+            if (session.cardLoans.TryGetValue(activation, out var loan) && loan.Number == id)
+            {
+                if (!loan.Formal || grant.Mode != 2 || kind != 1 || size != 1 || index != 0 || action is not ("get" or "set"))
+                    return denied;
+                uint service = action == "get" ? loan.Read : loan.Write;
+                return session.services[service].Endpoint.Invoke(service, args[2..], invocationId);
+            }
+            if (action == "bind")
+            {
+                // A weak activation key owns the alias, never a static table or a
+                // return value. Forwarding reuses exactly the original array.
+                var parent = session.execution.BorrowOwner(capability, id);
+                if (session.cardLoans.TryGetValue(parent.Activation, out var actual) && actual.Number == parent.Number)
+                {
+                    if (actual.Formal || parent.Mode != 2 || parent.Number != 512 || grant.Mode != 2 || kind != 1 ||
+                        size != 1 || index != 0 || args[3].Scalar != 2 || banks.ContainsKey(id) ||
+                        session.routes.Package?.ExecutedSource(session.execution.EffectSource(capability)) is not
+                        ("ERB/魔改内容/qol/qol_card_effect.ERB", "03c4c7dc3d4df7ddd0bb641bb095812b047f578dfddbb409a845add6340064fa", 38, 38, _, 2043, 2061) ||
+                        !session.cardLoans.TryAdd(activation, actual with { Number = id, Formal = true })) return denied;
+                    return new(0, default, "OK");
+                }
+                // A missing lender at the shared card site must never fall back
+                // to an ordinary dynamic array with the same number.
+                if (parent.Number == 512 && session.routes.Package?.ExecutedSource(session.execution.EffectSource(capability)) is
+                    { Path: "ERB/魔改内容/qol/qol_card_effect.ERB", First: 38 }) return denied;
+                var owner = parent.Mode == 2 ? session.dynamics.GetOrCreateValue(parent.Activation)
+                                             : session.statics[parent.Entry];
+                if (grant.Mode != 2 || !owner.TryGetValue(parent.Number, out var source) || source.Length != size ||
+                    !banks.TryAdd(id, source)) return denied;
+                return new(0, default, "OK");
+            }
+            if (!banks.TryGetValue(id, out var cells)) banks.Add(id, cells = new Value[size]);
+            if (action == "lend" && cells.Length == size) return new(0, default, "OK");
+            if (cells.Length != size) return denied;
+            if (search) return Search(cells, index, args[3]);
+            switch (action)
+            {
+                case "get":
+                    var cell = cells[index];
+                    return new(0, cell.Kind != 0 ? cell : kind == 2 ? Value.String("") : Value.I64(0), "OK");
+                case "preinc":
+                case "predec":
+                case "postinc":
+                case "postdec":
+                    bool prefix = action is "preinc" or "predec";
+                    if (kind != 1 || args.Length != 3 || grant.Permission != 2 ||
+                        (prefix ? id != 1 || grant.Mode != 3 : id <= 2 || size != 1 || index != 0)) return denied;
+                    // PlusValue saturates first. Only postfix undoes one step on the result.
+                    long old = cells[index].Scalar;
+                    long delta = action is "postinc" or "preinc" ? 1L : -1L;
+                    long updated = old == (delta > 0 ? long.MaxValue : long.MinValue) ? old : old + delta;
+                    cells[index] = Value.I64(updated);
+                    return new(0, Value.I64(prefix ? updated : updated - delta), "OK");
+                case "seed":
+                    if (cells[index].Kind == 0) cells[index] = args[3];
+                    break;
+                case "set": cells[index] = args[3]; break;
+                case "remove":
+                {
+                    int start = (int)index;
+                    int count = Math.Min(unchecked((int)args[3].Scalar), size - start);
+                    Array.Copy(cells, start + count, cells, start, size - start - count);
+                    // Not an uninitialized seed: a later entry must not re-seed it.
+                    Array.Fill(cells, kind == 2 ? Value.String("") : Value.I64(0), size - count, count);
+                    break;
+                }
+                case "fill": Array.Fill(cells, args[4], (int)index, (int)args[3].Scalar); break;
+                case "html":
+                    var tags = ((IHtmlTags)session.ports).SplitTags(args[2].Text!);
+                    if (tags == null) return new(0, Value.I64(-1), "OK");
+                    for (int i = 0; i < Math.Min(tags.Length, size); i++) cells[i] = Value.String(tags[i]);
+                    return new(0, Value.I64(tags.Length), "OK");
+                case "split":
+                    // The preceding split_count stored the full count. Only the
+                    // clipped prefix is replaced; unused tail cells survive.
+                    var fields = args[2].Text!.Split(args[3].Text!, size + 1, StringSplitOptions.None);
+                    for (int i = 0; i < Math.Min(fields.Length, size); i++) cells[i] = Value.String(fields[i]);
+                    break;
+                default: return denied;
+            }
+            return new(0, default, "OK");
+        }
+
+        private ServiceResult Search(Value[] cells, long range, Value needle)
+        {
+            int start = (int)(range & 1023), end = (int)((range >> 10) & 1023);
+            bool count = action == "match", reverse = action == "last", exact = (range >> 20) != 0;
+            int hits = 0;
+            try
+            {
+                var regex = kind == 2 && !count ? RegexRuntime.Cache.Get(needle.Text!, false) : null;
+                for (int offset = 0; offset < end - start; offset++)
+                {
+                    int i = reverse ? end - 1 - offset : start + offset;
+                    if (kind == 1)
+                    {
+                        if (cells[i].Scalar != needle.Scalar) continue;
+                    }
+                    else
+                    {
+                        string text = cells[i].Text ?? "";
+                        if (regex is null)
+                        {
+                            if (text != needle.Text) continue;
+                        }
+                        else if (exact)
+                        {
+                            var first = regex.Match(text);
+                            if (!first.Success || first.Length != text.Length) continue;
+                        }
+                        else if (!regex.IsMatch(text)) continue;
+                    }
+                    if (!count) return new(0, Value.I64(i), "OK");
+                    hits++;
+                }
+                return new(0, Value.I64(count ? hits : -1), "OK");
+            }
+            catch (Exception e) when (e is ArgumentException or System.Text.RegularExpressions.RegexMatchTimeoutException)
+            { return new(2, default, "HOST_FAULT"); }
+        }
+    }
+
+    private bool retired;
+    private NodeRef waitingCursor;
+    private bool IsOwner => !retired && Environment.CurrentManagedThreadId == ownerThread;
+    private bool AtTitleRoot => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
+        Depth == 1 && !execution.HasDispatch && routes.Package is { } package && activeRoute == package.Title;
+    internal bool AtTitleInput => AtTitleRoot && Waiting is { Kind: 3 } && routes.Package!.TitleWaitAt(waitingCursor, false);
+    internal bool AtSystemWait => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
+        !execution.HasDispatch && Waiting != null && routes.Gate != null &&
+        graphReady && activeRoute is { } root && routes.Package is { } package &&
+        package.SystemGraph(program, root) && package.SystemWaitAt(waitingCursor);
+    internal bool AtTitleCall => AtTitleRoot && Waiting is { WaitId: TitleLoadSite.Wait, Kind: 1, Timing: 0,
+        NoFocus: false, Options.IsEmpty: true, Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
+        routes.Package!.TitleWaitAt(waitingCursor, true);
+    // A suspended system call retains its own lease. A restored core wait,
+    // an ordinary compat caller or another active route cannot inherit it.
+    internal bool InTitleService => IsOwner && !running && atomicDepth == 0 && parents == 1 &&
+        nativeParent != null && Depth == 1 && !execution.HasDispatch && routes.Package is { } package &&
+        activeRoute == package.Title && Waiting is { WaitId: TitleLoadSite.Wait, Kind: 1, Timing: 0 } &&
+        package.TitleWaitAt(waitingCursor, true);
+    internal uint Depth => execution.Depth;
+    internal PendingWait? Waiting => execution.Waiting;
+    internal PendingWait? OwnedWait
+    {
+        get
+        {
+            lock (gate) return retired || parents > executionParents || Waiting?.WaitId is
+                RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait ? null : Waiting;
+        }
+    }
+    internal ulong Epoch { get { lock (gate) return epoch; } }
+
+    internal Step Start(in KojoRoute route) => Start(route, out _);
+    internal Step Start(in KojoRoute route, out bool service)
+    {
+        service = false;
+        if (!IsOwner) return new(3, default, default, default, "INPUT_STALE");
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (!routes.Prepare(route, out var call)) return new(3, default, default, default, "CAPABILITY_DENIED");
+        if (!call.IsService) return Run(call.Entry, null, true, call.Key, started);
+        service = true;
+        return RunService(call);
+    }
+
+    // Host scheduler entry for a linked source site. Never allow a forged
+    // mapping to fall through to a core entry or publish a title return.
+    internal Step RunNativeSite(in LegacySite site)
+    {
+        if (!IsOwner) return new(3, default, default, default, "INPUT_STALE");
+        var route = compat.NativeRoute(site);
+        if (!routes.Prepare(route, out var call) || !call.IsService)
+            throw new CoreException("CAPABILITY_DENIED");
+        return RunService(call, site);
+    }
+
+    private Step RunService(in RouteDispatch.Call call, LegacySite? caller = null)
+    {
+        var body = routes.Package!.ReadCompat(call.Key, call.Entry);
+        bool suspended = compat.DispatchNative(this, call.Key, body, caller);
+        return new(suspended ? (byte)1 : (byte)2, call.Entry, default, default, "OK");
+    }
+
+    // The old scheduler owns the native request, never a second core WaitKey.
+    private CompatDispatch.Continuation? nativeParent;
+    private LegacySite? nativeSite;
+    internal long? NativeWaitRequestId { get; private set; }
+
+    internal void BeginNativeWait(CompatDispatch.Permit permit, LegacyValue payload,
+        Action<CompatDispatch.Permit, LegacyValue> begin)
+    {
+        if (!IsOwner || nativeParent != null) throw new CoreException(Violation);
+        var parent = EnterCompat();
+        nativeParent = parent;
+        try
+        {
+            begin(permit, payload);
+            long request = nativeRequest();
+            if (request < 0 || request == parent.NativeParentRequest) throw new CoreException(Violation);
+            nativeSite = permit.Site;
+            NativeWaitRequestId = request;
+        }
+        catch
+        {
+            nativeParent = null;
+            parent.Dispose();
+            throw;
+        }
+    }
+
+    internal void RenewTitleWait(long previous)
+    {
+        long next = nativeRequest();
+        if (!IsOwner || nativeParent == null || NativeWaitRequestId != previous || next < 0 || next == previous ||
+            Waiting?.WaitId is not (TitleLoadSite.Wait or TitleLoadSite.ManageWait)) throw new CoreException(Violation);
+        NativeWaitRequestId = next;
+    }
+
+    internal bool AtSnapshot => IsOwner && !running && atomicDepth == 0 && parents == 0 && nativeParent == null &&
+        Depth == 1 && !execution.HasDispatch && activeRoute is { } root &&
+        Waiting is { WaitId: PhaseSite.SnapshotWait, Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true,
+            Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
+        routes.Package?.PhaseWaitAt(waitingCursor, root, PhaseSite.Snapshot) == true;
+
+    internal bool AtButtonInput => Waiting is { Kind: 3, Timing: 0, NoFocus: false, Options.IsEmpty: true,
+        Prompt.IsEmpty: true, DefaultValue.Kind: 1 } wait && routes.Package?.ButtonInputAt(waitingCursor, wait.DefaultValue.Scalar) == true;
+    internal bool AtMobChoice => Depth == 2 && AtSystemWait &&
+        routes.Package!.WaitSource(waitingCursor) is ("ERB/COMMON.ERB", RestoreSite.CommonHash, 84, 84, 1, 2641, 2646);
+    internal bool AtSlotChoice => Depth == 2 && AtSystemWait &&
+        routes.Package!.WaitSource(waitingCursor) is (RestoreSite.SavePath, RestoreSite.SaveHash, 31, 31, 1, 1047, 1062);
+    internal bool AtLoadConfirmation => Depth == 4 && AtSystemWait &&
+        routes.Package!.WaitSource(waitingCursor) is ("ERB/COMMON.ERB", RestoreSite.CommonHash, 1559, 1559, 1, 49655, 49660);
+
+    internal void SnapshotMob()
+    {
+        if (!AtSnapshot || !AtSystemWait || routes.Gate is not { } guard || activeRoute is not { } root)
+            throw new CoreException("CAPABILITY_DENIED");
+        guard.RequireRoot(this, routes.Package!, root, dispatch: false);
+        using var lease = EnterCompat();
+        guard.SnapshotMob();
+    }
+
+    // Not reachable through Start(route) or through a normal answer. Bind the
+    // synchronous handoff to this exact wait and consume it before entering E.
+    private WaitKey? restoring;
+    // Real_Time_Save is replaced by an E-owned menu. Its live CALL lease,
+    // not an invented HANDLE_SAVE_SLOT_ACTION frame, is the parked caller.
+    private bool AtLoadMenu => graphReady && NativeWaitRequestId != null && nativeParent is { } parent &&
+        parent.ParentRequest == Waiting?.Key && activeRoute is { } root && routes.Package is { } package &&
+        package.SystemGraph(program, root) && package.SystemWaitAt(waitingCursor) &&
+        nativeSite is { } site && (site == TitleLoadSite.Pin ? InTitleService :
+            site.Route.EventKey == TitleLoadSite.Manage && AtManagement(site, true));
+
+    internal Step RestoreAtWait()
+    {
+        if (restoring != null || Waiting is not { Kind: 1, Timing: 0, NoFocus: false,
+                Options.IsEmpty: true, Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } wait)
+            throw new CoreException("CAPABILITY_DENIED");
+        string wire = wait.WaitId switch
+        {
+            RestoreSite.CharacterWait when Depth == 2 && AtSystemWait => RestoreSite.Character,
+            RestoreSite.MobWait when Depth == 1 && AtSystemWait => RestoreSite.Mob,
+            RestoreSite.LiveWait when Depth == 3 && AtSystemWait => RestoreSite.Live,
+            TitleLoadSite.Wait or TitleLoadSite.ManageWait when AtLoadMenu => RestoreSite.Live,
+            _ => throw new CoreException("CAPABILITY_DENIED")
+        };
+        var package = routes.Package!;
+        foreach (var grant in package.Grants)
+        {
+            if (grant.Mode != 5 || package.Name(grant) != wire) continue;
+            restoring = wait.Key;
+            try
+            {
+                var result = RunNativeSite(RestoreSite.Pin(wire, grant.Id));
+                if (result.State != 2 || restoring != null) throw new CoreException(Violation);
+                return wire == RestoreSite.Live ? result : Run(default, new Answer(wait.Key, 0, default, 1), false);
+            }
+            finally { restoring = null; }
+        }
+        throw new CoreException("CAPABILITY_DENIED");
+    }
+
+    internal void AcceptRestore(LegacySite pin)
+    {
+        bool live = pin.Route.EventKey == RestoreSite.Live;
+        long? menu = NativeWaitRequestId;
+        if (restoring == null || restoring != Waiting?.Key || activeRoute is not { } root ||
+            routes.Gate is not { } guard || routes.Package is not { } package ||
+            !(menu != null ? live && AtLoadMenu : AtSystemWait && package.PhaseWaitAt(waitingCursor, root, pin)))
+            throw new CoreException("CAPABILITY_DENIED");
+        restoring = null;
+        if (live) guard.ConsumeLoad(this);
+        guard.RequireRoot(this, package, root, dispatch: false);
+        if (menu is long request && !FinishNativeWait(request)) throw new CoreException(Violation);
+        using var lease = EnterCompat();
+        if (live) RetireWorld();
+        else
+        {
+            guard.RestoreMob(pin.Route.EventKey == RestoreSite.Character);
+            art?.Clear();
+        }
+    }
+
+    internal bool AtManagement(LegacySite pin, bool leased) => IsOwner && !running && atomicDepth == 0 &&
+        parents == (leased ? 1 : 0) && (nativeParent != null) == leased && Depth == 1 && !execution.HasDispatch &&
+        activeRoute is { } root && (pin == TitleLoadSite.Shop(pin.Binding) || pin == TitleLoadSite.SaveShop(pin.Binding)) &&
+        Waiting is { WaitId: TitleLoadSite.ManageWait, Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true,
+            Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
+        routes.Package?.PhaseWaitAt(waitingCursor, root, pin) == true;
+
+    internal bool AtPhase(LegacySite pin) => IsOwner && !running && atomicDepth == 0 && parents == 0 &&
+        nativeParent == null && (pin.Route.EventKey == PhaseSite.Sleep ? Depth > 1 : Depth == 1) &&
+        !execution.HasDispatch && activeRoute is { } root &&
+        Waiting is { WaitId: PhaseSite.Wait, Kind: 1, Timing: 0, NoFocus: false, Options.IsEmpty: true,
+            Prompt.IsEmpty: true, DefaultValue.Kind: 0, Deadline.Kind: 0 } &&
+        routes.Package?.PhaseWaitAt(waitingCursor, root, pin) == true;
+
+    internal LegacySite AfterTrainCall()
+    {
+        if (routes.Package is { } package)
+            foreach (var binding in package.Grants)
+                if (binding.Mode == 5 && PhaseSite.IsAfter(package.Name(binding)))
+                {
+                    var pin = PhaseSite.Pin(package.Name(binding), binding.Id);
+                    if (AtPhase(pin)) return pin;
+                }
+        throw new CoreException("CAPABILITY_DENIED");
+    }
+
+    internal LegacySite PhaseCall(string wire)
+    {
+        if (routes.Package is { } package)
+            foreach (var binding in package.Grants)
+                if (binding.Mode == 5 && package.Name(binding) == wire)
+                {
+                    if (wire is TitleLoadSite.Manage or TitleLoadSite.Save)
+                    {
+                        var manage = wire == TitleLoadSite.Save ? TitleLoadSite.SaveShop(binding.Id) : TitleLoadSite.Shop(binding.Id);
+                        if (AtManagement(manage, false)) return manage;
+                        break;
+                    }
+                    var pin = PhaseSite.Pin(wire, binding.Id);
+                    if (AtPhase(pin)) return pin;
+                }
+        throw new CoreException("CAPABILITY_DENIED");
+    }
+
+    internal void RetirePhase(LegacySite site)
+    {
+        if (!AtPhase(site)) throw new CoreException("CAPABILITY_DENIED");
+        using var parent = EnterCompat();
+        // The old core wait is terminal: no answer and no execution of its
+        // structural successor. Keep invocation high-water marks on this owner.
+        execution = new(program, this, this, epoch);
+        waitingCursor = default;
+        activeRoute = null;
+        graphReady = false;
+        routes.Package!.ReleaseGraph();
+    }
+
+    private void RetireWorld()
+    {
+        retired = true;
+        art?.Clear();
+        routes.Gate?.Boundary(3);
+        execution = new(program, this, this, checked(++epoch));
+        waitingCursor = default;
+        activeRoute = null;
+        graphReady = false;
+        routes.Package!.ReleaseGraph();
+    }
+
+    // Only after E successfully replaced the world. Never resume the wait or
+    // retain the previous graph, frame banks, or dispatch stack across a load.
+    internal void StartLoadedWorld()
+    {
+        if (!retired || Environment.CurrentManagedThreadId != ownerThread || running || parents != 0 || nativeParent != null)
+            throw new CoreException(Violation);
+        statics.Clear();
+        dynamics.Clear();
+        cardLoans.Clear();
+        lastResult = default;
+        lastCapability = 0;
+        executionParents = 0;
+        retired = false;
+    }
+
+    // Called after native completion, timeout, cancellation or unwind, on the VM owner.
+    internal bool FinishNativeWait(long request)
+    {
+        if (!IsOwner || NativeWaitRequestId != request || nativeParent is not { } parent) return false;
+        NativeWaitRequestId = null;
+        nativeSite = null;
+        nativeParent = null;
+        parent.Dispose();
+        return true;
+    }
+
+    internal Step Continue(NodeRef cursor) => Run(cursor, null, false);
+    internal Step Resume(in Answer answer) => Waiting?.WaitId is RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait
+        ? new(3, default, default, default, "INPUT_STALE") : Run(default, answer, false);
+
+    private Step Run(NodeRef cursor, Answer? input, bool start, PackageKey route = default, long started = 0)
+    {
+        lock (gate)
+        {
+            if (atomicDepth != 0 || running)
+            {
+                violated = true;
+                return new(3, cursor, default, default, Violation);
+            }
+            if (!IsOwner || nativeParent != null || (start ? Depth != 0 : Depth == 0) ||
+                (!start && parents > executionParents) ||
+                (input is { } answer && Waiting?.Key != answer.Key))
+                return new(3, cursor, default, default, "INPUT_STALE");
+            if (start) { art?.Clear(); executionParents = parents; }
+            running = true;
+            violated = false;
+            ++epoch;
+        }
+        try
+        {
+            if (start && routes.Package is { } package && (!graphReady || route != activeRoute))
+            {
+                // Start requires zero core depth; foreign parents remain tracked for capture.
+                package.ReleaseGraph();
+                graphReady = false;
+                program = package.EnterResolved(route, cursor, started);
+                execution = new(program, this, this, epoch);
+                activeRoute = route;
+                graphReady = true;
+            }
+            var step = input is { } a ? execution.Resume(a) : execution.Advance(session, cursor);
+            if (step.State != 0) routes.Gate?.Boundary(step.State, Waiting?.WaitId ?? 0);
+            if (step.State == 1) waitingCursor = step.Cursor;
+            if ((step.State == 2 || step.State == 3 && Depth == 0) && routes.Package is { } finished)
+            {
+                art?.Clear();
+                finished.ReleaseGraph();
+                graphReady = false;
+            }
+            return step;
+        }
+        catch
+        {
+            routes.Gate?.Boundary(3);
+            throw;
+        }
+        finally { lock (gate) running = false; }
+    }
+
+    // Invocation IDs are minted and consumed synchronously in increasing order.
+    // One terminal receipt plus the high-water mark rejects all older requests,
+    // including failures and IDs retired by a cold restore, without a read cache.
+    ulong ICorePorts.NextInvocationId() => checked(++lastInvocation);
+    int ICorePorts.Draw(uint site, int count) => ports.Draw(site, count);
+    void ICorePorts.Say(ReadOnlySpan<Rendered> text, uint style, byte flags) => ports.Say(text, style, flags);
+    void ICorePorts.Accept(in Answer answer) => ports.Accept(answer);
+
+    (CoreProgram Program, NodeRef Entry)? ICoreDispatch.ResolveDispatch(string name)
+    {
+        if (!IsOwner || !running || atomicDepth != 0) throw new CoreException(Violation);
+        if (!graphReady || activeRoute is not { } root || routes.Package is not { } package ||
+            Waiting != null || nativeParent != null) throw new CoreException("CAPABILITY_DENIED");
+        // A scheduler opcode is not a grant. Verify the parked instruction
+        // without imposing EffectSource's one-origin rule on ordinary calls.
+        foreach (uint id in dispatch)
+        {
+            try { execution.FrameOwner(id); }
+            catch (CoreException e) when (e.Code == "CAPABILITY_DENIED") { continue; }
+            // A real system session must not switch targets in a save or tail
+            // transaction. Ordinary roots never borrow this gate.
+            if (parents == 0 && !execution.HasDispatch && package.SystemGraph(program, root))
+            {
+                if (routes.Gate is not { } guard) throw new CoreException("CAPABILITY_DENIED");
+                guard.RequireRoot(this, package, root, dispatch: true);
+            }
+            return routes.ResolveDispatch(name);
+        }
+        throw new CoreException("CAPABILITY_DENIED");
+    }
+
+    private Value ApplySystem(uint capability, string operation, ReadOnlySpan<Value> args)
+    {
+        if (!IsOwner || !running || !graphReady || parents != 0 || nativeParent != null ||
+            execution.HasDispatch || Waiting != null || routes.Gate is not { } guard ||
+            routes.Package is not { } package || activeRoute is not { } root ||
+            !package.SystemGraph(program, root) || !package.CanEnterSystem(capability))
+            throw new CoreException("CAPABILITY_DENIED");
+        var owner = execution.FrameOwner(capability);
+        guard.RequireRoot(this, package, root, dispatch: false);
+        var source = operation is "system.check-save" or "system.delete-character" or
+            "system.copy-character" or "system.character-no" ||
+            operation == "system.add-character" && package.RouteIdentity(root).EventKey == "COM444"
+            ? execution.EffectSource(capability) : default;
+        if (source != default && operation is ("system.delete-character" or "system.add-character") &&
+            package.ExecutedSource(source).Path == RestoreSite.GeneratorPath &&
+            (Depth != 2 || !package.MobGeneratorAt(owner.Entry)))
+            throw new CoreException("CAPABILITY_DENIED");
+        return guard.Apply(operation, owner.Activation, source, args);
+    }
+
+    public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong invocationId)
+    {
+        string? operation;
+        (IAtomicHost Endpoint, bool CrossesBridge) service;
+        lock (gate)
+        {
+            if (atomicDepth != 0)
+            {
+                violated = true;
+                return new(2, default, Violation);
+            }
+            if (system.TryGetValue(capability, out operation)) service = (this, true);
+            else if (!services.TryGetValue(capability, out service)) return new(1, default, "CAPABILITY_DENIED");
+            if (!IsOwner || invocationId == 0 || invocationId != lastInvocation) return new(2, default, Violation);
+            if (invocationId == completed)
+                return operation == null && lastCapability == capability ? lastResult : new(2, default, Violation);
+            if (!running || invocationId < completed) return new(2, default, Violation);
+            ++atomicDepth;
+            if (service.CrossesBridge) ++bridgeDepth;
+            ++epoch;
+        }
+        ServiceResult result = new(2, default, "HOST_FAULT");
+        try
+        {
+            long before = nativeRequest();
+            RouteCounters.RecordParameterPreparation();
+            result = operation != null
+                ? new(0, ApplySystem(capability, operation, args), "OK")
+                : service.Endpoint is IArtEffect display && activeRoute is { } key
+                ? display.Present(key, execution.EffectSource(capability), execution.FrameOwner(capability).Activation, args)
+                : service.Endpoint is IPinnedEffect pin && !pin.Allows(execution.EffectSource(capability))
+                ? new(1, default, "CAPABILITY_DENIED")
+                : service.Endpoint.Invoke(capability, args, invocationId);
+            if (nativeRequest() != before || result.State > 2 || result.Code is "WAIT" or "INPUT")
+                result = new(2, default, Violation);
+        }
+        catch (CoreException error) { result = new(2, default, error.Code); }
+        finally
+        {
+            lock (gate)
+            {
+                if (violated) result = new(2, default, Violation);
+                completed = invocationId;
+                lastCapability = capability;
+                lastResult = result;
+                if (service.CrossesBridge) --bridgeDepth;
+                --atomicDepth;
+            }
+        }
+        return result;
+    }
+
+    internal void Schedule(uint target, ReadOnlySpan<Value> args)
+    {
+        // Binary services require a checked route and site, never just an ID.
+        if (routes.Package != null) throw new CoreException("CAPABILITY_DENIED");
+        compat.Dispatch(this, target, args);
+    }
+
+    // Leases belong to this session, not to a ThreadStatic. A yielded public ERB
+    // retains the parent across thread hops, nested callbacks and scheduler turns.
+    internal CompatDispatch.Continuation EnterCompat()
+    {
+        lock (gate)
+        {
+            if (atomicDepth != 0 || running || !IsOwner || nativeParent != null)
+            {
+                violated = true;
+                throw new CoreException(Violation);
+            }
+            var parent = new CompatDispatch.Continuation(this, Waiting?.Key ?? default, nativeRequest());
+            ++parents;
+            ++epoch;
+            return parent;
+        }
+    }
+
+    internal void LeaveCompat()
+    {
+        lock (gate) { --parents; ++epoch; }
+    }
+
+    internal StackState Stack(uint nativeDepth, bool dynamicOrRef, bool pending, bool stable)
+    {
+        lock (gate)
+            return new(Depth, nativeDepth + parents, bridgeDepth + parents, parents != 0 || execution.HasDispatch,
+                dynamicOrRef || !running && execution.HasDynamicFrame, pending, stable && !running && (Depth == 0 || Waiting != null));
+    }
+
+    internal bool CommitIfCurrent(ulong expected, Action install)
+    {
+        lock (gate)
+        {
+            if (!IsOwner || epoch != expected || running || parents != 0 || atomicDepth != 0) return false;
+            install();
+            return true;
+        }
+    }
+
+    internal KojoCheckpoint Capture(in StackState stack, long[] randomState)
+    {
+        lock (gate)
+        {
+            var live = Stack(stack.CompatDepth, stack.DynamicOrRef, stack.PendingInput, IsOwner && stack.AtStableWait);
+            var decision = new WaitCaptureGuard().CanCapture(live);
+            if (!decision.Allowed) throw new CoreException(decision.Code);
+            return new(execution.Capture(stack, [.. randomState]), lastInvocation, Route: activeRoute);
+        }
+    }
+
+    internal Action PrepareRestore(KojoCheckpoint saved, PackageSession? stagedPackage = null)
+    {
+        if (saved.ContinuationKey() is null || saved.LastInvocation == ulong.MaxValue ||
+            saved.Core.Wait.Key.Epoch == ulong.MaxValue) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+        foreach (var frame in saved.Core.Frames)
+        {
+            if (frame is null || frame.Committed.IsDefault) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+            foreach (ulong id in frame.Committed)
+                if (id > saved.LastInvocation) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+        }
+        ulong expected = Epoch;
+        ulong next = checked(Math.Max(expected, saved.Core.Wait.Key.Epoch) + 1);
+        var restoredProgram = program;
+        if (routes.Package != null)
+        {
+            if (stagedPackage == null || saved.Route is not { } route || stagedPackage.Identity != routes.Package.Identity)
+                throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+            restoredProgram = stagedPackage.Enter(route, out var root);
+            if (root != saved.Core.Frames[0].Entry) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+        }
+        else if (saved.Route != null) throw new CoreException("CHECKPOINT_UNKNOWN_FRAME");
+        var staged = new Execution(restoredProgram, this, this, next);
+        Step step = staged.Restore(saved.Core, session, next);
+        if (step.State != 1) throw new CoreException(step.Code);
+        if (stagedPackage != null && (staged.Waiting?.WaitId is PhaseSite.Wait or PhaseSite.SnapshotWait or TitleLoadSite.ManageWait or
+            RestoreSite.CharacterWait or RestoreSite.MobWait or RestoreSite.LiveWait ||
+            staged.Waiting?.WaitId == TitleLoadSite.Wait && stagedPackage.TitleWaitAt(step.Cursor, true) ||
+            staged.Waiting is { Kind: 3 } button && stagedPackage.ButtonInputAt(step.Cursor, button.DefaultValue.Scalar)))
+            throw new CoreException("CHECKPOINT_MIXED_STACK");
+        return () =>
+        {
+            if (!CommitIfCurrent(expected, () =>
+            {
+                routes.Gate?.Boundary(3);
+                if (routes.Package is { } live) live.InstallGraph(stagedPackage!);
+                art?.Clear();
+                activeRoute = saved.Route;
+                program = restoredProgram;
+                graphReady = true;
+                executionParents = 0;
+                execution = staged;
+                waitingCursor = step.Cursor;
+                epoch = next;
+                lastInvocation = completed = Math.Max(lastInvocation, saved.LastInvocation);
+                lastCapability = 0;
+                lastResult = default;
+            })) throw new CoreException("CHECKPOINT_NOT_STABLE");
+        };
+    }
+}

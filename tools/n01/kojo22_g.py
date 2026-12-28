@@ -252,6 +252,7 @@ def project(raw, requests, held, scope, ports):
     # punctuation, full-width indentation, the live print buffer and PRINTFORMW.
     lines = None
     methods = set()
+    pregnancy_readers = {'m_kojo_egg_message_com_k120_300_1', 'm_kojo_event_k11_15', 'm_kojo_event_k11_25'}
     for row in requests:
         k = row['name'].casefold()
         if (k in held or row.get('conflict') or
@@ -263,6 +264,9 @@ def project(raw, requests, held, scope, ports):
         part = [s.removesuffix('\r') for s in lines[a:z]]
         if not part or not re.match(r'^\s*@'+re.escape(k)+r'\b', part[0].lstrip('\ufeff').casefold()):
             continue
+        if k in pregnancy_readers:
+            from .kojo_finish_b import pregnancy_scope
+            scope = pregnancy_scope(scope)
         if k == '我是奶龙我是奶龙' and 'v22g_fadein_group' in ports:
             _lyrics(part)
         for i,s in enumerate(part):

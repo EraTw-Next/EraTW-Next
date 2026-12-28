@@ -48,11 +48,19 @@ def decl(new):
     if not all(re.search(r'(?m)^#DIM CONST PREGNANCY_'+name+r'\s*=\s*'+str(i)+r'\b',header)
                for i,name in enumerate(('NORMAL','LITTERS','EGGS','CLUTCH'))):
         raise Invalid('V22T pregnancy type table')
-    # FAMILY: pending count, type, birth events, latest delivered count,
-    # nesting days, hyperfertility, recovered flag. OPT: expanded, internal
+    # Preserve the legacy saved layout; cells 0..3 and 6 are reserved.
+    # FAMILY 4/5 are nesting days and hyperfertility. OPT: expanded, internal
     # hatching, twins %, triplets %, day increment minus one.
     return (b'#DIM SAVEDATA CHARADATA V22T_FAMILY, 7\n'
             b'#DIM SAVEDATA V22T_OPT, 5\n')
+
+
+def _live_family(text):
+    """Normalize the original names, never the character axis or the saved layout."""
+    names = {'WithChildCount':9170, 'BirthEventsCount':9171, 'LatestChildCount':9172}
+    text = re.sub(r'\bCFLAG:((?:[\w]+:)?)(WithChildCount|BirthEventsCount|LatestChildCount)\b',
+                  lambda m:'CFLAG:'+m[1]+str(names[m[2]]), text)
+    return re.sub(r'\bTALENT:((?:[\w]+:)?)PREGNANCY_TYPE\b',r'TALENT:\g<1>312',text)
 
 
 def prepare(new,scope,package,project_in,aliases):
@@ -118,8 +126,8 @@ RETURNF LOCALS
     if scope.has_shared('V22T_FAMILY') and scope.has_shared('V22T_OPT'):
         aware=fa._block(src,'BABYMULTIAWARE')
         if 'WithChildCount > 1' in aware and 'PREGNANCY_EGGS && FLAG:EGGNANCY' in aware:
-            aware=aware.replace('@BABYMULTIAWARE','@V22T_AWARE').replace('CFLAG:Character:WithChildCount','V22T_FAMILY:Character:0')
-            aware=aware.replace('TALENT:Character:PREGNANCY_TYPE','V22T_FAMILY:Character:1').replace('PREGNANCY_EGGS','2').replace('FLAG:EGGNANCY','V22T_OPT:1')
+            aware=_live_family(aware).replace('@BABYMULTIAWARE','@V22T_AWARE')
+            aware=aware.replace('PREGNANCY_EGGS','2').replace('FLAG:EGGNANCY','V22T_OPT:1')
             add('v22t_aware',fa.COUNTERS,aware,1,'int')
         if all(x in scope.shared and scope.shared[x].size==11 for x in ('CHILDNAME','CHILD_BIRTHDATE')):
             # This host stores one active conception date, including for a
@@ -128,8 +136,8 @@ RETURNF LOCALS
             if 'CHILD_BIRTHDATE:Character:LOCAL > LastNumber' in total and ' > 19)' in total:
                 part=total.split('LastNumber = 1000000',1)[0]
                 part=part.replace('@TOTAL_CONCEPTION_COUNT','@V22T_TOTAL').replace('MAXCHILD','10')
-                part=part.replace('CFLAG:Character:子供人数','CFLAG:Character:912').replace('CFLAG:Character:WithChildCount','V22T_FAMILY:Character:0')
-                part+='IF V22T_FAMILY:Character:0 && (All || GROUPMATCH(V22T_FAMILY:Character:1,2,3) || CFLAG:Character:903 > 19)\nConceptionCount += 1\nENDIF\nRETURNF ConceptionCount\n'
+                part=_live_family(part).replace('CFLAG:Character:子供人数','CFLAG:Character:912')
+                part+='IF CFLAG:Character:9170 && (All || GROUPMATCH(TALENT:Character:312,2,3) || CFLAG:Character:903 > 19)\nConceptionCount += 1\nENDIF\nRETURNF ConceptionCount\n'
                 add('v22t_total',fa.COUNTERS,part,2,'int')
     # Native _text_arguments converts numeric by-value method arguments in
     # place to TOSTR. The K82 call supplies 1 as ARGS, NOT as ARG. Specialize
@@ -210,11 +218,10 @@ def project(raw,requests,held,scope,ports):
             if 'v22t_total' in ports and 'TOTAL_CONCEPTION_COUNT(60)' in s:
                 s=s.replace('TOTAL_CONCEPTION_COUNT(60)','V22T_TOTAL(60,0)')
                 methods.add('v22t_total')
+            if r['actor'] in (11,60,120):
+                s=_live_family(s)
             if scope.has_shared('V22T_FAMILY'):
-                if key in ('m_kojo_egg_event_k120_24','m_kojo_egg_event_k120_25','m_kojo_egg_event_k60_24'):
-                    s=s.replace('CFLAG:BirthEventsCount','V22T_FAMILY:TARGET:2').replace('CFLAG:60:BirthEventsCount','V22T_FAMILY:60:2')
                 if r['actor']==11:
-                    s=s.replace('CFLAG:11:LatestChildCount','V22T_FAMILY:11:3')
                     if ('ITEM','超排卵诱发剂') in scope.names and scope.names['ITEM','超排卵诱发剂'].number==924:
                         s=s.replace('TALENT:11:HYPERFERTILE','V22T_FAMILY:11:5')
                 if key=='m_kojo_三妖精_event_k6_family26_progress':
@@ -247,7 +254,7 @@ IF RESULT == 1
 V22T_OPT:0 = !V22T_OPT:0
 IF !V22T_OPT:0
 FOR V22T_I, 1, CHARANUM
-V22T_FAMILY:V22T_I:1 = 0
+TALENT:V22T_I:312 = 0
 NEXT
 V22T_OPT:1 = 0
 V22T_OPT:2 = 0
@@ -264,10 +271,10 @@ V22T_OPT:V22T_I = RESULT
 ELSEIF RESULT == 5
 V22T_OPT:4 = (V22T_OPT:4 + 1) % 4
 ELSEIF RESULT == 6 && V22T_OPT:0 && TARGET > 0 && TARGET < CHARANUM
-PRINTFORML %CALLNAME:TARGET% 当前类型 {V22T_FAMILY:TARGET:1}  [0]通常 [1]多胎 [2]单卵 [3]复卵
+PRINTFORML %CALLNAME:TARGET% 当前类型 {TALENT:TARGET:312}  [0]通常 [1]多胎 [2]单卵 [3]复卵
 INPUT
 SIF INRANGE(RESULT,0,3)
-V22T_FAMILY:TARGET:1 = RESULT
+TALENT:TARGET:312 = RESULT
 ENDIF
 RETURN -1
 ENDIF"""
@@ -276,49 +283,25 @@ ENDIF"""
 # not at a dialogue read. The actor is the method argument, never TARGET.
 _CONCEIVE="""V22T_N = 1
 IF V22T_OPT:0
-IF GROUPMATCH(V22T_FAMILY:ARG:1,1,3)
+IF GROUPMATCH(TALENT:ARG:312,1,3)
 V22T_N = RAND:2 + 3
 IF !RAND:10
 V22T_N += RAND:2 + 1
 ELSEIF !RAND:10
 V22T_N -= 1
 ENDIF
-ELSEIF V22T_FAMILY:ARG:1 == 0
+ELSEIF TALENT:ARG:312 == 0
 IF RAND:100 < V22T_OPT:3
 V22T_N += 2
 ELSEIF RAND:100 < V22T_OPT:2
 V22T_N += 1
 ENDIF
 ENDIF
-IF GROUPMATCH(V22T_FAMILY:ARG:1,2,3) && !V22T_OPT:1
+IF GROUPMATCH(TALENT:ARG:312,2,3) && !V22T_OPT:1
 V22T_FAMILY:ARG:4 = MAX(1,V22T_FAMILY:ARG:4)
 ENDIF
 ENDIF
-V22T_FAMILY:ARG:0 = MIN(10,V22T_FAMILY:ARG:0 + V22T_N)"""
-
-_RECOVER="""FOR V22T_W, 0, CHARANUM
-IF !V22T_FAMILY:V22T_W:6
-IF CFLAG:V22T_W:912 > 0
-FOR V22T_A, 1, 11
-SIF CHILDNAME:V22T_W:V22T_A == "" || !CHILD_BIRTHDAY:V22T_W:V22T_A
-CONTINUE
-V22T_DUP = 0
-FOR V22T_B, 1, V22T_A
-IF CHILDNAME:V22T_W:V22T_B != "" && CHILD_BIRTHDAY:V22T_W:V22T_B == CHILD_BIRTHDAY:V22T_W:V22T_A
-V22T_DUP = 1
-BREAK
-ENDIF
-NEXT
-SIF !V22T_DUP
-V22T_FAMILY:V22T_W:2 += 1
-NEXT
-ENDIF
-V22T_FAMILY:V22T_W:6 = 1
-ENDIF
-SIF !CFLAG:V22T_W:903 && !V22T_FAMILY:V22T_W:4
-V22T_FAMILY:V22T_W:0 = 0
-NEXT"""
-
+CFLAG:ARG:9170 = MIN(10,CFLAG:ARG:9170 + V22T_N)"""
 
 def _splice(files,path,u,index,body,scope,private=()):
     # Compile a fragment against the exact final declarations. Only new
@@ -366,7 +349,7 @@ def install(build,selected):
         item=scope.names.get(('ITEM','超排卵诱发剂'))
         if multi and item and item.number==924:
             menu=menu.replace('PRINTBUTTON "[0]', 'IF ITEM:924 > 0 && TARGET > 0 && TARGET < CHARANUM\nPRINTBUTTON "[7] 使用超排卵诱发剂", 7\nENDIF\nPRINTBUTTON "[0]')
-            menu=menu.replace('ENDIF\nRETURN -1', 'ELSEIF RESULT == 7 && TARGET > 0 && TARGET < CHARANUM && TARGET != MASTER && ITEM:924 > 0\nIF !V22T_FAMILY:TARGET:5 && TALENT:TARGET:性別 != 2 && GROUPMATCH(V22T_FAMILY:TARGET:1,0,1)\nITEM:924 -= 1\nV22T_FAMILY:TARGET:5 = 1\nENDIF\nENDIF\nRETURN -1')
+            menu=menu.replace('ENDIF\nRETURN -1', 'ELSEIF RESULT == 7 && TARGET > 0 && TARGET < CHARANUM && TARGET != MASTER && ITEM:924 > 0\nIF !V22T_FAMILY:TARGET:5 && TALENT:TARGET:性別 != 2 && GROUPMATCH(TALENT:TARGET:312,0,1)\nITEM:924 -= 1\nV22T_FAMILY:TARGET:5 = 1\nENDIF\nENDIF\nRETURN -1')
         _splice(files,p,u,0,menu,scope,('V22T_I',) if multi else ())
         menu_sites=[(u,i) for u in files[touch.MENU] for i,o in enumerate(u.ops)
                     if o.kind=='call' and o.value.name=='过滤器表示']
@@ -398,7 +381,9 @@ def install(build,selected):
         if len(targets)!=1:
             raise Invalid('V22T conception site '+str(len(targets)))
         p,u,i=targets[0]
-        _splice(files,p,u,i+1,_CONCEIVE,scope,('V22T_N',))
+        if not any(stores(o,'CFLAG',('ARG',9170)) or
+                   any(c.name=='conception_count' for c in calls(o.value)) for o in u.ops):
+            _splice(files,p,u,i+1,_CONCEIVE,scope,('V22T_N',))
     if settings:
         p,u=find('出産経過',fa.GROW)
         # Nesting is separate from TALENT 311. A rate changes the increment
@@ -418,22 +403,26 @@ def install(build,selected):
             _splice(files,p,revised,0,'SIF V22T_FAMILY:ARG:4 > 0\nV22T_FAMILY:ARG:4 += V22T_OPT:4 + 1',scope)
     if born:
         p,u=find('birth',fa.BIRTH)
+        # On a legacy base only, back the missing producer with the real cells.
+        # The 4.981 BIRTH already owns all three: never count its children twice.
+        live={n for n in (9170,9171,9172) if any(stores(o,'CFLAG',('ARG',n)) for o in u.ops)}
+        if live and len(live)!=3:
+            raise Invalid('V22T partial birth producers')
         i=pos(u,lambda o:stores(o,'EXP',('ARG',81)))
-        # One event per BIRTH, not per child. Do not touch the K42 counter.
-        _splice(files,p,u,i+1,'V22T_FAMILY:ARG:2 += 1\nV22T_FAMILY:ARG:6 = 1\nV22T_FAMILY:ARG:3 = 0\nV22T_FAMILY:ARG:0 = 0\nV22T_FAMILY:ARG:4 = 0',scope)
-        # Count only actual child records, never promote pending conceptions
-        # to deliveries or duplicate the host's naming and EXP side effects.
-        p,u=find('birth',fa.BIRTH)
-        j=pos(u,lambda o:o.kind=='store' and o.value.dest.bank=='CHILD_BIRTHDAY')
-        if j<=i:
-            raise Invalid('V22T delivery order')
-        _splice(files,p,u,j+1,'V22T_FAMILY:ARG:3 += 1',scope)
+        update='V22T_FAMILY:ARG:4 = 0'
+        if not live:
+            update += '\nCFLAG:ARG:9171 += 1\nCFLAG:ARG:9172 = 0\nCFLAG:ARG:9170 = 0'
+        _splice(files,p,u,i+1,update,scope)
+        if not live:
+            p,u=find('birth',fa.BIRTH)
+            j=pos(u,lambda o:o.kind=='store' and o.value.dest.bank=='CHILD_BIRTHDAY')
+            if j<=i:
+                raise Invalid('V22T delivery order')
+            _splice(files,p,u,j+1,'CFLAG:ARG:9172 += 1',scope)
         p,u=find('reset_chara',fa.RESET)
         i=pos(u,lambda o:o.kind=='store' and o.value.dest.bank=='MAXBASE')
-        clear=['IF !LOCAL']+['V22T_FAMILY:ARG:'+str(n)+' = 0' for n in (0,2,3,4,5)]+['V22T_FAMILY:ARG:6 = 1','ENDIF']
-        _splice(files,p,u,i+1,'\n'.join(clear),scope)
-        p,u=find('eventload','ERB/SYSTEM.ERB')
-        if not all(k in scope.shared and scope.shared[k].size==11 for k in ('CHILDNAME','CHILD_BIRTHDAY')):
-            raise Invalid('V22T child slots')
-        _splice(files,p,u,0,_RECOVER,scope,('V22T_W','V22T_A','V22T_B','V22T_DUP'))
+        clear=['IF !LOCAL','V22T_FAMILY:ARG:4 = 0','V22T_FAMILY:ARG:5 = 0']
+        clear += [f'CFLAG:ARG:{n} = 0' for n in (9170,9171,9172)
+                  if not any(stores(o,'CFLAG',('ARG',n)) for o in u.ops)]
+        _splice(files,p,u,i+1,'\n'.join([*clear,'ENDIF']),scope)
     return replace(build,files=files)

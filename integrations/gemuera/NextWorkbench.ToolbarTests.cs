@@ -14,9 +14,9 @@ public partial class NextWorkbench
         AssertNative(readingTools.GetParent() == _sceneToolbar && readingTools.GetChildCount() == first + 2 &&
             (!MediaEnabled || readingTools.GetChild(0).Name == "MediaOpen") &&
             readingTools.GetChild(first) == _historyOpen && readingTools.GetChild(first + 1) == _themeOpen &&
-            utilities.GetParent() == _sceneToolbar && utilities.GetChildCount() == 2 &&
+            utilities.GetParent() == _sceneToolbar && utilities.GetChildCount() == 3 &&
             utilities.GetChild(0) == _inlineToggle && !_inlineToggle.IsVisibleInTree() &&
-            utilities.GetChild(1) is Button { Text: "诊断" },
+            utilities.GetChild(1) == _privacyKey && utilities.GetChild(2) == _systemKey && _authorKey.Visible,
             "Modern reading tools should not expose a native presentation switch.");
         AssertNative(_themeDrawer.FindChild("ReadingSize", true, false) is Button { Text: "大字", ToggleMode: true } &&
             _themeDrawer.FindChild("PaletteReadingLayout", true, false) == _readingSize && _readingSize.Text == "排版",

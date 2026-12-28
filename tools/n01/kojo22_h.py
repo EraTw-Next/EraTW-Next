@@ -133,7 +133,17 @@ def _dialogue(new,add):
     add(_DIALOG,'DIALOGUE_SEX','dialogue',body,10)
 
 
-def prepare(new,scope,package,project_in,aliases,ports):
+class ProjectionTrace:
+    def __init__(self):
+        self.errors = {}
+        self.blocked = {}
+
+    def require(self, caller, line, target):
+        if target in self.errors or target in self.blocked:
+            self.blocked.setdefault(caller, set()).add((line, target))
+
+
+def prepare(new,scope,package,project_in,aliases,ports, *, trace=None):
     if package.opaque or scope.kojo_base or not (scope.native and scope.engine_ordered and scope.headers_known):
         return {}
     sources={}
@@ -143,7 +153,7 @@ def prepare(new,scope,package,project_in,aliases,ports):
                 or package.declarations[key.upper()] or scope.has_shared(key) or _index_shadowed(key.upper(),scope)):
             return
         data=('@'+key.upper()+body[1+len(name):]).encode()
-        sources[key]=path,data,n
+        sources[key]=path,data,n,name
     misc=a2._text(new,MISC)
     common=a2._text(new,a4._COMMON)
     add(a4._COMMON,'DAY_TO_DATE','day',_block(common,'DAY_TO_DATE'),1)
@@ -174,29 +184,68 @@ def prepare(new,scope,package,project_in,aliases,ports):
             gift=gift.replace('CALL CREATE_GIFT_FROM_CHARA(', 'CALL V22H_MAKE(')
         add(MISC,'GIFT_EVENT','gift',gift,1)
     _dialogue(new,add)
-    view=kc.helper_symbols(scope,[(k,b) for k,(_,b,_) in sources.items()]+[(k,b) for k,(_,b,u) in ports.items() if k=='v21a2_label' and u.method])
+    view=kc.helper_symbols(scope,[(k,b) for k,(_,b,_,_) in sources.items()]+[(k,b) for k,(_,b,u) in ports.items() if k=='v21a2_label' and u.method])
+    def source_line(key, offset):
+        path, data, _, name = sources[key]
+        text = a2._text(new, path)
+        header = re.search(r'(?im)^[ \t]*@' + re.escape(name) + r'\b', text)
+        if not header:
+            return None
+        line = text.count('\n', 0, header.start()) + 1
+        if offset and len(_block(text, name).splitlines()) == len(data.splitlines()):
+            line += offset - 1
+        return line
+
     result={}
-    for k,(path,b,n) in sources.items():
+    for k,(path,b,n,_) in sources.items():
         try:
             group=project_in(b,folder=path.rpartition('/')[0],aliases=dict(aliases),symbols=view)
-        except (Invalid,Unsupported):
-            continue
-        if len(group)!=1:
-            continue
-        u,=group
-        if u.name==k and not u.prefix_calls and kc.auxiliary_frame(u) and len(u.params)==n and bool(u.method)==(b'#FUNCTION' in b):
-            result[k]=path+'#'+k,b,u
-    # Reject incomplete private bundles before changing a caller. Existing
-    # external calls continue through checked_edge in the main candidate.
+        except (Invalid,Unsupported) as exc:
+            if trace is None:
+                raise
+            cause = f'{type(exc).__name__}: {exc}'
+            at = getattr(exc, 'at', None)
+        else:
+            if len(group)!=1:
+                continue
+            u,=group
+            if not u.issues:
+                if u.name==k and not u.prefix_calls and kc.auxiliary_frame(u) and len(u.params)==n and bool(u.method)==(b'#FUNCTION' in b):
+                    result[k]=path+'#'+k,b,u
+                continue
+            cause, at = u.issues[0].code, u.issues[0].at
+            if trace is None:
+                raise Invalid(cause)
+        # Plain Invalid/Unsupported carry no span: point at the actual header,
+        # never at line one of the synthetic block or at the caller.
+        trace.errors[k] = dict(code='PROJECTION_FAILED', path=path,
+                               line=source_line(k, at.line if at else None), cause=cause)
+    # Preserve the direct edges before pruning a private bundle.
     while True:
-        bad={k for k,(_,_,u) in result.items() for o in u.ops for e in calls(o.value) if e.name.startswith('v22h_') and e.name not in result}
+        bad = set()
+        for k, (_, _, u) in result.items():
+            for op in u.ops:
+                for edge in calls(op.value):
+                    if not edge.name.startswith('v22h_') or edge.name in result:
+                        continue
+                    if (edge is op.value and op.kind in ('trycall', 'tryjump') and edge.name not in sources
+                            and not package.labels[edge.name] and None not in edge.args):
+                        continue
+                    bad.add(k)
+                    if trace is not None:
+                        line = source_line(k, op.at.line)
+                        if edge.name in trace.errors or edge.name in trace.blocked:
+                            trace.require(k, line, edge.name)
+                        else:
+                            trace.errors.setdefault(k, dict(code='REQUIRED_DEPENDENCY', path=sources[k][0],
+                                line=line, cause='unresolved-call', target=edge.name))
         if not bad:
             return result
         for k in bad:
             del result[k]
 
 
-def project(raw,requests,held,scope,ports):
+def project(raw,requests,held,scope,ports, *, trace=None):
     lines=None
     grant=set()
     for r in requests:
@@ -249,6 +298,8 @@ def project(raw,requests,held,scope,ports):
                     if word+'(' in s and key in ports:
                         s=s.replace(word+'(',key.upper()+'(')
                         grant.add(key)
+                    elif trace is not None and word+'(' in code:
+                        trace.require(k, a+j+1, key)
                 if k=='k142_configure_state':
                     # These six captions are entirely CJK: no case, underscores
                     # or Latin word initials to change via CAP_PROCESS(...,5).
@@ -275,9 +326,14 @@ def project(raw,requests,held,scope,ports):
                 link=('GIFT_EVENT','gift')
             elif k in ('m_kojo_egg_event_k51_21','m_kojo_spevent_k60_4','k142_special_greetings'):
                 link=('DIALOGUE_SEX','dialogue')
-            if link and 'v22h_'+link[1] in ports:
+            if link:
+                call = re.compile(r'^(\s*CALL\s+)'+link[0]+r'\b', re.I)
+                key = 'v22h_'+link[1]
                 for j,s in enumerate(part):
-                    part[j]=re.sub(r'^(\s*CALL\s+)'+link[0]+r'\b',r'\1V22H_'+link[1].upper(),s,flags=re.I)
+                    if key in ports:
+                        part[j]=call.sub(r'\1V22H_'+link[1].upper(),s)
+                    elif trace is not None and call.match(s):
+                        trace.require(k, a+j+1, key)
         lines[a:z]=part
     if grant:
         scope=kc.helper_symbols(scope,[(k,ports[k][1]) for k in sorted(grant)])

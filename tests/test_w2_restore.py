@@ -1,4 +1,10 @@
+import hashlib
+from pathlib import Path
+import tempfile
 import unittest
+
+from tools.ci.w2_day import Blocked, verify_overlay
+from tools.compose_gemuera import agent_prompt_source
 
 from tools.compat.w2_restore import compare_restore
 
@@ -9,6 +15,20 @@ def frame(session, revision, day, *, epoch=0, slot=None):
             "SourceFile": "SCENE.ERB", "SourceLine": 5, "FunctionName": "ROOM", "InputType": "IntValue",
             "Choices": [{"Label": "Stay", "Value": "1"}], "World": {"Values": [
                 {"Key": "day", "Available": True, "Variable": "DAY", "Indices": [0], "Value": day}]}}
+
+
+class W2OverlayTests(unittest.TestCase):
+    def test_embedded_prompt_must_match_the_generated_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prompt = root / "agent.md"
+            prompt.write_text("测试角色", encoding="utf-8-sig")
+            managed = {"Next/AgentPrompt.Default.g.cs": hashlib.sha256(agent_prompt_source(prompt)).hexdigest()}
+            verify_overlay(root, managed)
+            prompt.write_text("修改角色", encoding="utf-8")
+            managed["Next/agent.md"] = hashlib.sha256(prompt.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(Blocked, "agent.md"):
+                verify_overlay(root, managed)
 
 
 class W2RestoreTests(unittest.TestCase):

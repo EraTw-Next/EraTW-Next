@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using Godot;
 
 public partial class NextWorkbench
@@ -24,10 +25,14 @@ public partial class NextWorkbench
 
     private static ResolvedTypeface ResolveTypeface(string[] installed, string[] ranked, Font fallback)
     {
+        string fallbackName = fallback.GetFontName();
         foreach (string preferred in ranked)
         {
             string? family = installed.FirstOrDefault(name => name.Equals(preferred, StringComparison.OrdinalIgnoreCase));
             if (family is null) continue;
+            if (family.Equals(fallbackName, StringComparison.OrdinalIgnoreCase) &&
+                fallback.HasChar('月') && fallback.HasChar('汉'))
+                return new(fallback, fallbackName, UsesFallback: false);
             var resource = new SystemFont { FontNames = [family], AllowSystemFallback = true };
             string realName = resource.GetFontName();
             bool expectedFamily = ranked.Any(name => realName.Equals(name, StringComparison.OrdinalIgnoreCase) ||
@@ -36,18 +41,19 @@ public partial class NextWorkbench
                 return new(resource, realName, UsesFallback: false);
             resource.Dispose();
         }
-        string fallbackName = fallback.GetFontName();
         return new(fallback, string.IsNullOrWhiteSpace(fallbackName) ? "引擎默认字体" : fallbackName,
             UsesFallback: true);
     }
 
-    private void ConfigureReadingFonts()
+    private async Task<bool> ConfigureReadingFontsAsync()
     {
         // Some Windows installations report a DirectWrite error when
         // enumerating unrelated fonts (#39). Probe only our ranked names.
         string[]? installed = OperatingSystem.IsWindows() ? null : OS.GetSystemFonts();
         _sansTypeface = ResolveTypeface(installed ?? SansFamilies, SansFamilies, _readingTheme.DefaultFont);
+        if (!await YieldBootFrame(budgeted: true)) return false;
         _serifTypeface = ResolveTypeface(installed ?? SerifFamilies, SerifFamilies, _sansTypeface.Font);
+        return await YieldBootFrame(budgeted: true);
     }
 
     private void BuildReadingFontEditor(VBoxContainer column)

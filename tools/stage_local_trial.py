@@ -12,6 +12,11 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.modern_entry import verify_modern_entries
 
 
 def no_reparse(path: Path) -> None:
@@ -45,10 +50,23 @@ def stage(host: Path, game: Path, engine: Path, dest: Path, revision: str) -> No
         no_reparse(path)
         if dest.is_relative_to(path) or path.is_relative_to(dest):
             raise ValueError("Output must not overlap a source.")
-    binary = ".godot/mono/temp/bin/Debug/gemuera-c#.dll"
+    build = ".godot/mono/temp/bin/Debug"
+    binary = f"{build}/gemuera-c#.dll"
+    managed = (binary, *(f"{build}/{name}" for name in (
+        "gemuera-c#.deps.json", "gemuera-c#.runtimeconfig.json", "GodotSharp.dll",
+        "GEmuera.Core.dll", "EraTW.Next.KojoCore.dll")))
+    api = ("GodotSharp/Api/Debug/GodotSharp.dll", "GodotSharp/Api/Debug/GodotPlugins.dll",
+           "GodotSharp/Api/Debug/GodotPlugins.runtimeconfig.json")
     exe = engine / "Godot_v4.7-stable_mono_win64.exe"
     if not (host / binary).is_file() or not (host / ".godot/imported").is_dir() or not exe.is_file():
         raise ValueError("A prebuilt and imported Godot 4.7 Mono Windows host is required.")
+    for base, required in ((host, managed), (engine, api)):
+        for name in required:
+            path = base / name
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError(f"Missing or empty trial runtime component: {name}")
+            no_reparse(path)
+    verify_modern_entries(host)
     if not any(p.name.casefold() == "gamebase.csv" for p in (game / "CSV").iterdir()):
         raise ValueError("The private game must contain its own GameBase CSV.")
     if not (game / "setting.json").is_file():
@@ -70,21 +88,35 @@ def stage(host: Path, game: Path, engine: Path, dest: Path, revision: str) -> No
         if source.exists():
             copy_regular(source, dest / "game" / item)
 
+    # Validate the finished copy, then pin the exact entry files for every
+    # subsequent launch. No interpreter or compiler from the build is shipped.
+    verify_modern_entries(dest / "host")
+    engine_path = f"engine/{exe.name}"
+    routes = ("Next/NextWorkbench.tscn", "main.tscn", "first_window.tscn", "Next/NextWorkbench.cs",
+              "Scripts/GodotHost/AppBootstrap.cs", "Scripts/GodotHost/PlatformGateway.cs")
+    entries = (engine_path, *(f"engine/{path}" for path in api),
+               "host/project.godot", *(f"host/{path}" for path in (*managed, *routes)))
+    blocked = ("host/project.binary", "host/override.cfg", f"engine/{exe.stem}.pck",
+               *(f"host/{path}.remap" for path in routes))
+    template = Path(__file__).with_name("release") / "Start-LocalTrial.ps1.in"
+    launcher = (template.read_text(encoding="ascii")
+                .replace("@@ENTRY_HASHES@@", "\n".join(f"    '{path}' = '{digest(dest / path)}'" for path in entries))
+                .replace("@@BLOCKED_PATHS@@", "\n".join(f"    '{path}'" for path in blocked))
+                .replace("@@ENGINE@@", engine_path))
+    (dest / "Start-LocalTrial.ps1").write_text(launcher, encoding="ascii", newline="\r\n")
     (dest / "Play.cmd").write_text(
         r'''@echo off
-setlocal
-cd /d "%~dp0"
-set "APPDATA=%~dp0profile\Roaming"
-set "LOCALAPPDATA=%~dp0profile\Local"
-if not exist "%APPDATA%" mkdir "%APPDATA%"
-if not exist "%LOCALAPPDATA%" mkdir "%LOCALAPPDATA%"
-"%~dp0engine\Godot_v4.7-stable_mono_win64.exe" --path "%~dp0host" res://Next/NextWorkbench.tscn -- --game-root="%~dp0game" --next-content-checkpoints
-if errorlevel 1 pause
+setlocal DisableDelayedExpansion
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File "%~dp0Start-LocalTrial.ps1"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
 ''', encoding="ascii", newline="\r\n")
     (dest / "README.txt").write_text(
         "EraTW-Next 本地试开版。双击 Play.cmd。\n"
         "首次启动需全量加载游戏规则；不是在线下载。此目录的 game 和 profile 独立保存进度。\n"
-        "可用原生视图游玩；现代界面的目标素材、口上合流与最终整包验收不在此候选。\n"
+        "仅使用现代绘卷界面。目标素材、口上合流与最终整包验收不在此候选。\n"
         "声音暂空。不要覆盖原游戏或将此含私有内容的目录公开分发。\n",
         encoding="utf-8-sig",
     )

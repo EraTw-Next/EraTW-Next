@@ -186,7 +186,7 @@ public partial class NextWorkbench
                 {
                     int group = i;
                     ButtonFor(tabs, groups[i], () => {
-                        if (current != generation) return;
+                        if (current != generation || selectedGroup == group) return;
                         selectedGroup = group;
                         scroll.ScrollVertical = 0;
                         RefreshMods();
@@ -236,7 +236,7 @@ public partial class NextWorkbench
                         ButtonFor(row, "打开宿主存读档 · 选择手动槽", () => {
                             if (current != generation || !dialog.Visible || !_settings.IsVisibleInTree()) return;
                             var now = NextBridge.Observe();
-                            if (!EmueraThread.instance.NextHasCheckpointProfile || _owner._checkpointAction != null ||
+                            if (!HasCheckpointProfile || _owner._checkpointAction != null ||
                                 _owner._closing || _owner._transitioning || !_owner.ScrollReady() ||
                                 !ModPresetRules.CanOpenSave(_owner._shown, now) || now is null ||
                                 !frame.SameInput(now) || frame.InputControl != now.InputControl)

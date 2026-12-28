@@ -19,6 +19,7 @@ public partial class NextWorkbench
         private LineEdit _aiUrl = null!, _aiModel = null!, _aiSecret = null!, _aiLimit = null!;
         private Button _aiConnect = null!, _aiSpeech = null!, _aiMemorySend = null!, _aiProbe = null!;
         private Label _aiStatus = null!;
+        private long _connectionVersion;
         private bool _aiEnabled, _aiShare, _aiCarry, _aiSendTitles;
         private Button _aiTitles = null!;
         private CancellationTokenSource? _aiTest;
@@ -26,7 +27,7 @@ public partial class NextWorkbench
         private int AiLimit => int.TryParse(_aiLimit?.Text ?? "10", NumberStyles.None, CultureInfo.InvariantCulture,
             out int limit) && limit is >= 1 and <= 50 ? limit : 0;
 
-        private void BuildAiConnectionPage(Control page)
+        private void BuildAiConnectionFields(Control page)
         {
             LineEdit Field(string label, int x, int y, int w, int max, string hint, bool secret = false)
             {
@@ -44,7 +45,12 @@ public partial class NextWorkbench
             _aiLimit.Text = "10";
             _aiUrl.TextChanged += _ => { _aiSecret.Text = ""; ResetAiConnection(); };
             foreach (var edit in new[] { _aiModel, _aiSecret, _aiLimit }) edit.TextChanged += _ => ResetAiConnection();
+            page.TreeExiting += StopAiConnection;
+            RefreshAiConnectionPage();
+        }
 
+        private void BuildAiConnectionPage(Control page)
+        {
             _aiConnect = KeyButton(page, "连接", 160, 88, 192, 38, () => {
                 if (_aiEnabled) { StopAiConnection(); return; }
                 _aiEnabled = AiEndpoint() is not null && AiLimit > 0;
@@ -84,12 +90,11 @@ public partial class NextWorkbench
             _aiTitles.TooltipText = "启用后，点击建议时会附带当前行动名称，便于模型按行动内容规划。";
             _aiStatus = AddLabel(page, "", 0, 278, 858, 42, 18, _accentLabels, true);
             page.VisibilityChanged += () => { if (!page.IsVisibleInTree()) _aiTest?.Cancel(); };
-            TreeExiting += StopAiConnection;
-            RefreshAiConnectionPage();
         }
 
         private void ResetAiConnection()
         {
+            ++_connectionVersion;
             RevokeAgentConsent();
             _aiEnabled = _aiShare = _aiCarry = _aiSendTitles = false;
             CancelAiDialogue();
@@ -111,7 +116,14 @@ public partial class NextWorkbench
 
         private void RefreshAiConnectionPage()
         {
-            if (_aiStatus is null) return;
+            string mode = _aiEnabled ? "模型" : _betaLocalPort > 0 ? "CLI 回环" : "离线";
+            _agent.TooltipText = $"{mode}建议 · 不代答" + (_aiSendTitles ? " · 将外发行动名" : "");
+            DialogueSend.Text = _aiShare ? "发 AI" : "发送";
+            DialogueSend.TooltipText = _aiShare ? "发送本句、可见角色和近两轮" + (_aiCarry ? "及本地记忆" : "") : "仅本地发言";
+            DialogueSend.AccessibilityName = DialogueSend.TooltipText;
+            DialogueInput.AccessibilityName = DialogueSend.TooltipText + " · /指令离线检索";
+            DialogueInput.PlaceholderText = _aiShare ? "发给 AI · /指令仍离线" : "自由发言（本地） · /编号或名称查行动";
+            if (_aiStatus?.IsVisibleInTree() != true) return;
             static void Mark(Button key, bool on, string label)
             {
                 key.ToggleMode = true;
@@ -127,14 +139,7 @@ public partial class NextWorkbench
             _aiMemorySend.TooltipText = _keepRecall ? "只发送当前角色的近期对话摘要。" : "请先在委托与记忆页开启本地记忆。";
             _aiTitles.Disabled = !_aiEnabled;
             Mark(_aiTitles, _aiSendTitles, "外发行动名");
-            string mode = _aiEnabled ? "模型" : _betaLocalPort > 0 ? "CLI 回环" : "离线";
             _aiStatus.Text = $"{mode} · 已用 {_aiUsed}/{AiLimit} 次 · {_aiNotice}";
-            _agent.TooltipText = $"{mode}建议 · 不代答" + (_aiSendTitles ? " · 将外发行动名" : "");
-            DialogueSend.Text = _aiShare ? "发 AI" : "发送";
-            DialogueSend.TooltipText = _aiShare ? "发送本句、可见角色和近两轮" + (_aiCarry ? "及本地记忆" : "") : "仅本地发言";
-            DialogueSend.AccessibilityName = DialogueSend.TooltipText;
-            DialogueInput.AccessibilityName = DialogueSend.TooltipText + " · /指令离线检索";
-            DialogueInput.PlaceholderText = _aiShare ? "发给 AI · /指令仍离线" : "自由发言（本地） · /编号或名称查行动";
         }
 
         private Uri? AiEndpoint()

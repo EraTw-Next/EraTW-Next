@@ -95,6 +95,10 @@ def freeze(selected, leaves, index, frozen):
 
 
 _TF = 'tf_player_name'
+_FAIRY_METHODS = {
+    'tf_text_color': ('fe32e47669fb5be6ec5277dbf7e8c2f5a8df18963fd493fac9168d36c92aff5b', ('TF_TEXT_NO',)),
+    'tfdp_taste': ('647b96fdc5aafff12d3f83803084838d5d9d756a2e820d98cc5c7ed7e69658cf', ('TFDP_NO', 'TFDP_OBJECT')),
+}
 _HELPER = 'd62bad26b40895f26a699dbcfd7c0fec579ae539bc85ee475d4166ae3ccf69d4'
 _REGISTERS = {
     5: 'f0a0a53f721790755c4f24325c48d977e4d57212af1bad2b2f909f64a5c5ec1a',
@@ -127,6 +131,17 @@ def share(methods, index, unique, package, scope):
         return {}
     for actor in (6, 7):
         methods.setdefault(books[actor], []).append((_TF, blocks[0]))
+    # Parse permission only. Actual edges require a typed direct call below.
+    for name, (digest, _) in _FAIRY_METHODS.items():
+        helper = index.get(name)
+        bodies = [raw for key, raw in methods[books[5]] if key == name]
+        if (not helper or kc._book(helper) != books[5] or helper['kind'] != 'auxiliary'
+                or helper['status'] != 'added' or helper['conflict'] or helper['raw_hash'] != digest
+                or unique[name] != 1 or package.labels[name] or package.declarations[name.upper()]
+                or _index_shadowed(name.upper(), scope) or len(bodies) != 1 or sha256(bodies[0]).hexdigest() != digest):
+            continue
+        for actor in (6, 7):
+            methods[books[actor]].append((name, bodies[0]))
     return {books[i]: owner for i in (6, 7)}
 
 
@@ -136,4 +151,9 @@ def same_book(row, direct, visible, declarations, shared):
     if (owner and row['kind'] == 'event' and not row['conflict'] and row['book_type'] == '实装候选'
             and _TF in direct and declarations.get(_TF) is owner):
         visible = visible - {_TF}
+    if owner and not row['conflict'] and row['book_type'] == '实装候选':
+        for name in _FAIRY_METHODS.keys() & direct:
+            provider = shared.get((kc._book(row), name))
+            if provider and declarations.get(name) is provider:
+                visible = visible - {name}
     return kc.same_book(row, visible, declarations)

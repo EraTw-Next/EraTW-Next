@@ -263,7 +263,7 @@ def _prologue(scope, check, *, paint=True):
     return entry.ops
 
 
-def _redirect(unit, paint, check, prelude):
+def _redirect(unit, paint, check, prelude, *, body_only=False):
     # Keep every actual branch and the author's return, including omitted
     # TRAIN, SIF, RETURN 1 and side effects. Change only exact zero-arg calls.
     if (unit.method or unit.params or unit.private or unit.issues or not unit.ops
@@ -282,7 +282,8 @@ def _redirect(unit, paint, check, prelude):
                 return None
             ops[i] = op._replace(value=Call(TRAIN, ()))
             trains += 1
-    if not body or not (trains or check):
+    if not body or not (trains or check or body_only and paint and len(ops) == 2
+                        and ops[0].kind == 'call' and ops[1][:2] == ('return', Slot('RESULT', (0,)))):
         return None
     at = unit.ops[0].at
     edges = {Call('kj98_paint', ()): Call(paint, ()), Call('kj98_check', ()): Call(check, ())}
@@ -423,6 +424,11 @@ def activate(units, leaves, package, scope, rows, owners, prefixes, index, incom
                 no_paint[bool(check)] = _prologue(scope, bool(check), paint=False)
             entry = no_paint[bool(check)]
         adapted = b1.redirect(unit, paint, check, entry, body)
+        if adapted is None:
+            from .kojo_slots import AUNN_COM, AUNN_PARENT
+            if (key == AUNN_PARENT and r['path'] == AUNN_COM and who == (120, '阿吽海外版')
+                    and prefix == '_egg' and body == key + '_1'):
+                adapted = _redirect(unit, paint, check, entry, body_only=True)
         if adapted is None and absent_colors is not None and body == key + '_1':
             from . import kojo22_p
             adapted = (b3.redirect(r, unit, paint, check, entry) or b4.redirect(r, unit, paint, check, entry)

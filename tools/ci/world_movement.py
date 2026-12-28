@@ -8,10 +8,121 @@ from pathlib import Path
 import shutil
 import subprocess
 import struct
+import sys
 import tempfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from tools.modern_entry import verify_modern_entries
+from tools.ci.native import check_clean_exit, probe_environment
+
+
+def timed_bindings(output: str) -> dict[int, dict[str, int]]:
+    """Group clock observations by native duration within a single fixture process."""
+    totals = {}
+    pending = {}
+    attachments = {}
+    for line in output.splitlines():
+        if line.startswith("ERATW_TIMED_BIND "):
+            match = re.fullmatch(r"ERATW_TIMED_BIND revision=(\d+) timeout=(\d+) before=(-?\d+) after=(-?\d+) "
+                                 r"scroll=(\d+\.\d) frame=(\d+\.\d)", line)
+            if not match:
+                raise RuntimeError("Invalid timed bind evidence")
+            revision, duration, before, after = map(int, match.groups()[:4])
+            if duration <= 0 or float(match[5]) > float(match[6]):
+                raise RuntimeError("Invalid native duration or projection timing")
+            if revision in pending:
+                raise RuntimeError("Unresolved clock sample overwritten")
+            if not (-1 <= before <= duration and -1 <= after <= duration) or (before >= 0 and after > before):
+                raise RuntimeError("Remaining time increased during presentation")
+            counts = totals.setdefault(duration, dict(positive=0, expired=0, later=0, later_expired=0, replaced=0, unknown=0))
+            if after == -1:
+                counts["unknown"] += 1
+                pending[revision] = (duration, before)
+            else:
+                counts["positive" if after else "expired"] += 1
+                if after == 0:
+                    # The first sample is taken after journal application. A
+                    # missing timer there cannot prove when it reached zero.
+                    stage = ("zero_before_bind" if before == 0 else
+                             "zero_during_bind" if before > 0 else "zero_first_seen_at_bind_end")
+                    counts[stage] = counts.get(stage, 0) + 1
+        elif line.startswith("ERATW_TIMED_ATTACHMENT "):
+            match = re.fullmatch(r"ERATW_TIMED_ATTACHMENT revision=(\d+) relativeMs=(-?\d+) availableMs=(\d+)", line)
+            if not match:
+                raise RuntimeError("Invalid timer attachment")
+            revision, relative, available = map(int, match.groups())
+            if revision not in pending or revision in attachments or available > pending[revision][0]:
+                raise RuntimeError("Unexpected timer attachment")
+            attachments[revision] = relative, available
+        elif line.startswith("ERATW_TIMED_FOLLOWUP "):
+            match = re.fullmatch(
+                r"ERATW_TIMED_FOLLOWUP revision=(\d+) remaining=(-?\d+) elapsed=(\d+\.\d)"
+                r"(?: entryAge=(\d+\.\d) entryRemaining=(-?\d+))?", line)
+            if not match:
+                raise RuntimeError("Invalid clock follow-up")
+            revision, remaining = map(int, match.group(1, 2))
+            entry = int(match[5]) if match[5] is not None else None
+            if revision not in pending or remaining < -1:
+                raise RuntimeError("Unexpected clock follow-up")
+            duration, before = pending.pop(revision)
+            if remaining > (duration if before < 0 else before):
+                raise RuntimeError("Clock follow-up exceeded the original deadline")
+            counts = totals[duration]
+            if entry is not None:
+                if (float(match[4]) > float(match[3]) or not -1 <= entry <= duration or
+                        entry >= 0 and (remaining > entry or before >= 0 and entry > before)):
+                    raise RuntimeError("Invalid follow-up frame entry")
+            if revision in attachments:
+                relative, available = attachments.pop(revision)
+                if not 0 <= remaining <= available or entry is not None and entry > available:
+                    raise RuntimeError("Follow-up does not match the timer attachment")
+                if remaining == 0:
+                    # Negative relative times mean the native timer was already
+                    # attached before the renderer finished binding this revision.
+                    reason = ("expired_on_attach" if available == 0 else
+                              "expired_by_bind" if relative + available <= 0 else "expired_after_bind")
+                    counts[reason] = counts.get(reason, 0) + 1
+                    if reason == "expired_after_bind" and entry is not None and entry >= 0:
+                        stage = "zero_at_frame_entry" if entry == 0 else "zero_during_frame"
+                        counts[stage] = counts.get(stage, 0) + 1
+            counts["unknown"] -= 1
+            counts["replaced" if remaining < 0 else "later" if remaining else "later_expired"] += 1
+    if attachments:
+        raise RuntimeError("Missing follow-up after timer attachment")
+    # This fixture always exercises TINPUT 80. A different timed prompt or
+    # an empty trace cannot stand in for its measurements.
+    if 80 not in totals:
+        raise RuntimeError("Missing 80 ms W1 binding trace")
+    return totals
+
+
+def validate_movement_evidence(output: str, dense_atlas: bool) -> None:
+    lines = output.splitlines()
+    required = [
+        "ERATW_W1_DIAGNOSTICS:PASS modal=true privacy=true cancel=true focus=true sameWait=true",
+        "ERATW_W1_TARGET_LOOKUP:PASS exact=true enter=true directory=true sameWait=true returnFocus=true",
+        "ERATW_W1_HELD_RETURN:PASS interrupted=true rebound=true fresh=true pendingScroll=true",
+        "ERATW_W1_RETURN_AUTHORITY:PASS transferred=true released=true staleDispatches=0",
+        "ERATW_W1_CATALOGUE:PASS sameDecision=true rebound=true cancelled=true dismissed=true",
+        "ERATW_W1_DRAFT_AUDIENCE:PASS local=true concealed=true stale=3 calls=0 sameWait=true",
+        "ERATW_W1_PEOPLE_INPUT:PASS guarded=2 cancelled=8 pointerRefusals=2",
+        "ERATW_W1_CONVERSATION_REFUSAL:PASS nativeReceipt=true sameWait=true noHistory=true noRetry=true explicitReturn=true",
+        "ERATW_W1_TIMED_ATLAS_PERSON:PASS sameTarget=true sameReceipt=true returnFocus=true",
+        "ERATW_W1_TIMED_ACTOR:PASS sameNode=true dragCancelled=true heldMenu=true profile=true returnFocus=true noSubmission=true",
+    ]
+    if dense_atlas:
+        required.append("ERATW_W1_FIXED_SHORTCUT:PASS cancel=true drag=true enterOnce=true sameWait=true")
+        required.append("ERATW_W1_EXPIRED_EXIT:PASS realReceipt=true noMove=true redrawStable=true explicitBack=true")
+    for expected in required:
+        matches = [line for line in lines if line.startswith(expected.split(" ", 1)[0])]
+        if matches != [expected]:
+            raise RuntimeError("Missing, inconsistent or repeated W1 evidence: " + expected)
+    timed = [line for line in lines if line.startswith("ERATW_W1_TIMED_FIXTURE:")]
+    match = re.fullmatch(r"ERATW_W1_TIMED_FIXTURE:PASS anchor=([0-9]+) ready=([0-9]+)", timed[0]) if len(timed) == 1 else None
+    if not match or int(match[2]) <= int(match[1]):
+        raise RuntimeError("W1 timed map did not demonstrate a newer wait after redisplay.")
 
 
 def equipment_fixture(script):
@@ -131,8 +242,12 @@ def original_backdrop_profile(root, *, full_size=False):
         print("ERATW_W1_BACKDROP_FIXTURE: " + json.dumps({"mode": "original-full-size",
               "zlibRuntime": zlib.ZLIB_RUNTIME_VERSION, "assets": fixture_assets}), flush=True)
     watch = root / "original-watch.json"
-    watch.write_text(json.dumps([{"Key": "w1_room", "Variable": "FLAG", "Indices": [89]}]),
-                     encoding="utf-8")
+    # The explicit observer list replaces the default list. Preserve the
+    # authoritative player index when testing same-name speaker resolution.
+    watch.write_text(json.dumps([
+        {"Key": "w1_room", "Variable": "FLAG", "Indices": [89]},
+        {"Key": "master", "Variable": "MASTER", "Indices": [0]},
+    ]), encoding="utf-8")
     backdrops = root / "original-backdrops.json"
     backdrops.write_text(json.dumps({"observation": "w1_room", "scenes": scenes}), encoding="utf-8")
     return watch, backdrops
@@ -167,12 +282,15 @@ def verify_captures(directory, include_history, include_live, include_reading=Fa
 
 def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo_live_preview=False,
         observed_backdrops=False, original_portrait=False, buffered_person_output=False, speaker_portrait=False,
-        dense_atlas=False, author_title=False, gpu_baseline=False, full_size_backdrops=False):
+        dense_atlas=False, author_title=False, gpu_baseline=False, full_size_backdrops=False, portrait_controls=False):
+    if portrait_controls and (window or capture_dir):
+        raise ValueError("Portrait controls require a disposable headless profile.")
     if full_size_backdrops and (not window or not gpu_baseline or not observed_backdrops or capture_dir is not None):
         raise ValueError("--full-size-backdrops requires --window, --gpu-baseline and --observed-backdrops; no PNG capture.")
     if gpu_baseline and (not window or capture_dir is not None):
         raise ValueError("GPU baseline is a separate manual-window pass without PNG capture.")
     project = project.resolve()
+    verify_modern_entries(project)
     if capture_dir is not None:
         if window:
             raise ValueError("Manual playback and automated window capture are separate.")
@@ -207,6 +325,13 @@ def run(project, window=None, kojo_history_preview=False, capture_dir=None, kojo
         if dense_atlas:
             original = b"COLUMN = 9\nCALL GETMAP(99)"
             normalized = script.replace(b"\r\n", b"\n")
+            # A fixed paper shortcut has no scroll container. Use the real
+            # source function and label so the probe exercises its native binding.
+            hook = b'PRINTBUTTON "Native loop", 604'
+            if normalized.count(hook) != 1 or b"@INFO_TIMESTOP" in normalized:
+                raise RuntimeError("Review the original fixed shortcut fixture.")
+            normalized = normalized.replace(hook, hook + b"\nCALL INFO_TIMESTOP", 1)
+            normalized += '\n@INFO_TIMESTOP\nPRINTBUTTON "[催眠発動可]", 666\nRETURN\n'.encode()
             if normalized.count(original) != 1:
                 raise RuntimeError("Review the original atlas crowding fixture.")
             script = normalized.replace(original, b"COLUMN = 6\nCALL GETMAP(23)\nCOLUMN = 21\nCALL GETMAP(99)", 1)
@@ -306,11 +431,7 @@ ADDCHARA 0"""
         display = ["--resolution", window] if window else (["--headless"] if capture_dir is None else [])
         run_env = None
         if window is None or gpu_baseline:
-            run_env = os.environ.copy()
-            for key in ("APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
-                location = root / "app-profile" / key
-                location.mkdir(parents=True)
-                run_env[key] = str(location)
+            run_env = probe_environment(root)
         args = [os.environ["GODOT_BIN"], *display, "--path", str(project),
                 "res://Next/NextWorkbench.tscn", "--", "--game-root=" + str(game),
                 "--next-region=" + str(profile)]
@@ -324,6 +445,17 @@ ADDCHARA 0"""
                          "--next-background-map=" + str(backdrops)])
         if original_portrait:
             args.append("--next-w1-original-portrait")
+        if portrait_controls:
+            # Two disposable choices use the original neutral fixture's local layers.
+            actors = root / "media" / "actors"
+            actors.mkdir(parents=True)
+            variants = []
+            for i, image in enumerate(sorted((project / "Next/w1-original-portrait").glob("sprite-*.png"))[:2]):
+                shutil.copyfile(image, actors / image.name)
+                variants.append({"file": "actors/" + image.name, "label": f"Sample {i}"})
+            (actors / "index.json").write_text(json.dumps({"actors": {"1": {
+                "label": "Gardener", "variants": variants}}}), encoding="utf-8")
+            args.extend(["--next-w1-portrait-controls", "--next-media=" + str(actors.parent)])
         if speaker_portrait:
             args.append("--next-w1-speaker-portrait-test")
         if dense_atlas:
@@ -338,6 +470,7 @@ ADDCHARA 0"""
             # activates self-input, readback, PNG writes or a headless driver.
             if gpu_baseline:
                 args.append("--next-w1-gpu-baseline")
+            verify_modern_entries(project)
             subprocess.run([*args, "--next-window-size=" + window], cwd=project, env=run_env, check=True)
             return
         def phase(flag, marker):
@@ -345,19 +478,27 @@ ADDCHARA 0"""
             captures = ["--next-w1-capture-dir=" + str(capture_dir)] if (
                 capture_dir is not None and flag == "--next-w1-movement-test") else []
             control = ["--next-control=" + str(root / "control.json")] if flag == "--next-w1-movement-test" else []
+            verify_modern_entries(project)
             completed = subprocess.run([*args, "--next-window-size=" + size, flag, *captures, *control],
                                        cwd=project, env=run_env, capture_output=True,
                                        text=True, encoding="utf-8", errors="replace", timeout=60)
             print(completed.stdout)
             print(completed.stderr)
-            completed.check_returncode()
+            check_clean_exit(completed)
             records = [line[len(marker):] for line in completed.stdout.splitlines() if line.startswith(marker)]
-            if len(records) != 1 or "ERATW_W1_MOVEMENT:FAIL" in completed.stderr or "ERATW_W1_RESTORE:FAIL" in completed.stderr:
+            if len(records) != 1:
                 raise RuntimeError("Did not obtain a real workbench state from " + flag)
             person_output = "ERATW_W1_PERSON_OUTPUT_RESTORE:PASS" if flag.startswith("--next-w1-reload-test=") \
                 else "ERATW_W1_PERSON_OUTPUT:PASS"
             if not any(line.startswith(person_output + " ") for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing original person text evidence from " + flag)
+            if flag == "--next-w1-movement-test":
+                validate_movement_evidence(completed.stdout, dense_atlas)
+                if portrait_controls and completed.stdout.splitlines().count(
+                        "ERATW_W1_PORTRAIT_INPUT:PASS clipped=true returned=true visible=true sameWait=true") != 1:
+                    raise RuntimeError("Missing portrait preference gesture evidence.")
+                if os.environ.get("ERATW_TRACE_PROJECTION") == "1":
+                    print("ERATW_W1_BINDINGS", json.dumps(timed_bindings(completed.stdout), sort_keys=True))
             if control and not any(line.startswith("ERATW_W1_MENU_WIRE:PASS ")
                                    for line in completed.stdout.splitlines()):
                 raise RuntimeError("Missing private journal/local history boundary evidence.")
@@ -396,12 +537,13 @@ ADDCHARA 0"""
 
         if dense_atlas and capture_dir is None:
             fallback_args = [arg for arg in args if not arg.startswith("--next-region=")]
+            verify_modern_entries(project)
             fallback = subprocess.run([*fallback_args, "--next-window-size=720x600", "--next-w1-world-fallback-test"],
                                       cwd=project, env=run_env, capture_output=True, text=True,
                                       encoding="utf-8", errors="replace", timeout=40)
             print(fallback.stdout)
             print(fallback.stderr)
-            fallback.check_returncode()
+            check_clean_exit(fallback)
             if "ERATW_W1_WORLD_FALLBACK:PASS " not in fallback.stdout:
                 raise RuntimeError("Missing the real projection-free original fallback.")
         saved = phase("--next-w1-movement-test", "ERATW_W1_SAVED:")
@@ -440,6 +582,7 @@ if __name__ == "__main__":
                         help="Use original backdrop samples keyed to native locations.")
     parser.add_argument("--full-size-backdrops", action="store_true",
                         help="Opt into textured original 1920x1080 PNGs on a manual graphics baseline.")
+    parser.add_argument("--portrait-controls", action="store_true", help="Check portrait gestures in a disposable media profile.")
     parser.add_argument("--original-portrait", action="store_true",
                         help="Display the labeled original portrait on the observed fixture Gardener.")
     parser.add_argument("--buffered-person-output", action="store_true",
@@ -463,4 +606,5 @@ if __name__ == "__main__":
         parser.error("--window expects WIDTHxHEIGHT, e.g. 1280x720")
     run(args.project, args.window, args.kojo_history_preview, args.capture_dir,
         args.kojo_live_preview, args.observed_backdrops, args.original_portrait, args.buffered_person_output, args.speaker_portrait, args.dense_atlas,
-        args.author_title, gpu_baseline=args.gpu_baseline, full_size_backdrops=args.full_size_backdrops)
+        args.author_title, gpu_baseline=args.gpu_baseline, full_size_backdrops=args.full_size_backdrops,
+        portrait_controls=args.portrait_controls)

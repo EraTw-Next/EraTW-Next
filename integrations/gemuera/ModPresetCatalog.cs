@@ -103,9 +103,9 @@ internal static class ModPresetCatalog
             case 23 when modern:
                 return value <= 2 ? Show(value, value switch { 1 => "全员", 2 => "仅自机", _ => "关闭" }) : null;
             case 44:
-                return (value & ~0x41FL) == 0 ? Show(value & 1, "总开关" + Flag(value & 1) + "，倍率见原生设置") : null;
+                return (value & ~0x41FL) == 0 ? Show(value & 1, "总开关" + Flag(value & 1) + "，倍率见绘卷中的游戏选项") : null;
             case 45:
-                return value <= 31 ? Show(value & 1, "总开关" + Flag(value & 1) + "，显示细项见原生设置") : null;
+                return value <= 31 ? Show(value & 1, "总开关" + Flag(value & 1) + "，显示细项见绘卷中的游戏选项") : null;
             case 54:
                 return value <= 3 ? ("分项设置", "当前目标生育类型：" + (value switch
                     { 0 => "普通", 1 => "多胎", 2 => "卵生", _ => "多卵" })) : null;
@@ -119,7 +119,7 @@ internal static class ModPresetCatalog
                 if (value >= 1L << Life.Length) return null;
                 var items = new string[Life.Length];
                 for (int i = 0; i < items.Length; i++) items[i] = Life[i] + Flag(value & (1L << i));
-                return ("分项设置", string.Join("、", items) + "，其余见原生菜单");
+                return ("分项设置", string.Join("、", items) + "，其余见绘卷中的游戏选项");
             default:
                 return value <= 1 ? Show(value, Flag(value)) : null;
         }

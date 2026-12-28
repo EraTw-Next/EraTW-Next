@@ -11,6 +11,46 @@ internal sealed partial class ProcessState
     internal sealed record NextStack(NativeProgramCounter? Line, SystemStateCode SystemState, BeginType Begin,
         int LineCount, bool CalledWhenNormal, bool SkipBeforeError, NextStackFrame[] Frames);
 
+    // Inspect the entire live chain before copying even the first frame. A root
+    // native system menu has no CalledFunction; the process identifies that root.
+    internal (uint Depth, bool Unknown, bool Dynamic) NextFrameState()
+    {
+        uint depth = (uint)System.Math.Max(functionList.Count, contextStack.Count);
+        bool unknown = isClone || currentMin != 0 || functionList.Count != contextStack.Count ||
+            (currentLine is not null && NativeProgramCounter.Capture(currentLine) is null);
+        bool dynamic = false;
+        foreach (var call in functionList)
+        {
+            unknown |= call.TopLabel is null || call.CurrentLabel is null;
+            dynamic |= !HasOnlyFrameValues(call.TopLabel) || !HasOnlyFrameValues(call.CurrentLabel);
+        }
+        foreach (var frame in contextStack)
+        {
+            unknown |= frame.Function is null;
+            dynamic |= !HasOnlyFrameValues(frame.Function);
+        }
+        return (depth, unknown, dynamic);
+    }
+
+    // The sole host-owned bootstrap WAIT is not a compat caller. Preserve the
+    // complete frame in the checkpoint and recheck object identity on restore.
+    internal bool NextBinaryRoot()
+    {
+        if (ErbLoader.BinaryFence is not { } fence || !ReferenceEquals(currentLine, fence) ||
+            functionList.Count != 1 || contextStack.Count != 1 || currentMin != 0 || isClone) return false;
+        var label = fence.ParentLabelLine;
+        var call = functionList[0];
+        return label != null && ReferenceEquals(contextStack.Peek().Function, label) &&
+            ReferenceEquals(call.TopLabel, label) && ReferenceEquals(call.CurrentLabel, label) &&
+            call.CaptureNextCall() is { Return: null, IsEvent: false, IsJump: false, VariadicCount: 0 };
+    }
+
+    internal bool NextSceneRoot(InstructionLine line) => ReferenceEquals(currentLine, line) &&
+        !isClone && currentMin == 0 && functionList.Count == 1 && contextStack.Count == 1 &&
+        line.ParentLabelLine is { IsError: false, IsSystem: true, IsMethod: false, Arg.Length: 0 } label &&
+        ReferenceEquals(contextStack.Peek().Function, label) && ReferenceEquals(functionList[0].CurrentLabel, label) &&
+        functionList[0].CaptureNextCall() is { Return: null, IsJump: false, VariadicCount: 0 };
+
     internal NextStack? CaptureNextStack()
     {
         // These transient states or reference-backed variables need a separate binding.
