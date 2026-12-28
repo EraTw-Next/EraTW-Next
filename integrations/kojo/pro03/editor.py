@@ -183,7 +183,8 @@ class AuthorEditor:
         source_bar = ttk.Frame(self.source_tab)
         source_bar.pack(fill="x")
         ttk.Button(source_bar, text="选授权只读源", command=self.open_source).pack(side="left")
-        ttk.Button(source_bar, text="检查源清单", command=self.inspect_source).pack(side="left")
+        ttk.Button(source_bar, text='检查源清单', command=self.inspect_source).pack(side='left')
+        ttk.Button(source_bar, text='核对候选覆盖', command=self.inspect_coverage).pack(side='left')
         ttk.Button(source_bar, text="转译所选口上", command=self.translate_selected).pack(side="left")
         ttk.Button(source_bar, text="另存候选到作者工程", command=self.import_candidate).pack(side="left")
         ttk.Button(source_bar, text="人工新建规范稿", command=self.new_document).pack(side="left")
@@ -250,6 +251,10 @@ class AuthorEditor:
             widget.configure(state="disabled")
 
     def fail(self, error):
+        details = getattr(error, 'details', None) or {}
+        if 'validation' in details:
+            self.present(details['validation'])
+            return
         self.status.set(f"{getattr(error, 'code', 'error')}：{error}")
         self.show_diagnostics([{"code": getattr(error, "code", "error"), "severity": "blocked",
                                 "message": str(error), "hint": "请核对当前路径、版本、权限及恢复记录后重试。"}])
@@ -303,6 +308,9 @@ class AuthorEditor:
 
     def adopt(self, service):
         self.service = service
+        service.workspace.confirm = lambda review: self._confirm_diff(
+            f"{review['project']} · {review['path']}\n{review['before_sha256']} → {review['after_sha256']}\n"
+            + review['diff'] + '\n' + json.dumps(review, ensure_ascii=False, indent=2))
         self.clear_community()
         self.document = None
         self.text.configure(state="normal")
@@ -412,8 +420,7 @@ class AuthorEditor:
                 target = prefix.rstrip("/") + "/" + relative if prefix else relative
                 if not messagebox.askyesno("另存原字节", f"导入 {relative} 到 {target}？原件不受修改。", parent=self.window):
                     continue
-                imported.append(self.service.call("import_document", path=target,
-                    content_base64=base64.b64encode(data).decode("ascii"), expected_revision=sha256(data).hexdigest()))
+                imported.append(self.service.import_selected(target, relative, data, sha256(data).hexdigest()))
             self.refresh()
             self.put(self.output, json.dumps(imported, ensure_ascii=False, indent=2))
             self.tabs.select(self.output_tab)
@@ -509,7 +516,7 @@ class AuthorEditor:
                     raise AuthoringError("conflict", "所选社区依赖包清单已变化；重新核对组合。")
             result = self.service.call("export_mod", package=package, output="exports/" + output,
                                        expected_revisions=selected["files"])
-            self.present({**result, "validation": validation,
+            self.present({**result, "host_validation": validation,
                           "diagnostics": validation.get("diagnostics", [])})
         except (OSError, AuthoringError) as error:
             self.fail(error)
@@ -562,16 +569,16 @@ class AuthorEditor:
             arguments = {"path": doc["path"], "expected_revision": doc["revision"],
                          "encoding": doc["encoding"], "edits": buffer_edits(doc, self.text.get("1.0", "end-1c"))}
             proposal = self.service.call("propose", **arguments)
-            if not self._confirm_diff(proposal["diff"]):
+            if 'review' not in proposal and not self._confirm_diff(proposal['diff']):
                 return
             receipt = self.service.call("apply", **arguments, proposal_id=proposal["proposal_id"])
             self.document = self.service.call("read", path=doc["path"], encoding=doc["encoding"])
             self.last_receipt = {**receipt, "before_revision": doc["revision"]}
             self.put(self.text, self.document["text"], readonly=False)
             self.document_label.configure(text=f"{doc['path']} · {self.document['revision'][:12]} · 已保存草稿")
-            self.show_diagnostics([])
+            self.show_diagnostics(receipt['validation']['diagnostics'])
             self.put(self.output, json.dumps(receipt, ensure_ascii=False, indent=2))
-            self.status.set("草稿已保存；检查或旧行为证据未自动通过。")
+            self.status.set(f"草稿已保存 · {receipt['validation']['status']} · 行为未验证")
         except (AuthoringError, OSError) as error:
             self.fail(error)
 
@@ -719,6 +726,13 @@ class AuthorEditor:
     def variants(self):
         return tuple(p.strip() for p in self.method_sources.get().split(";") if p.strip()) or None
 
+    def inspect_coverage(self):
+        if self.busy:
+            return
+        folder = filedialog.askdirectory(parent=self.window, title='选择候选目录，同时核对同级汇总与跳过表')
+        if folder:
+            self.submit(lambda: translation.inspect_candidate(Path(folder)))
+
     def inspect_source(self):
         if not self.available() or not self.source:
             self.status.set("请先选择只读 ERB 来源。")
@@ -809,9 +823,15 @@ class AuthorEditor:
                 return
             if not self.discard_ok():
                 return
-            self.service.call("create_document", path=path, text=result["candidate_text"])
+            original = self.source.workspace.path(result['source_path']).read_bytes()
+            if sha256(original).hexdigest() != result['source_revision']:
+                raise AuthoringError('WRITE_CONFLICT', '原稿已变更，重新生成候选。')
+            if self.service._document(path)[0].exists():
+                raise AuthoringError('exists', '请选择尚不存在的候选目标。')
             if header:
-                self.service.call("create_document", path=header_path, text=header)
+                self.service.call('create_document', path=header_path, text=header)
+            self.service.workspace.bind_faithful(path, original, source_path=result['source_path'])
+            self.service.call('create_document', path=path, text=result['candidate_text'])
             self.refresh()
             self.load_document(path)
         except (AuthoringError, OSError) as error:
@@ -828,16 +848,15 @@ class AuthorEditor:
         return source
 
     def check_document(self):
-        if not self.available() or not self.document or self.dirty():
-            self.status.set("请先保存草稿，然后检查当前版本。")
+        if not self.available() or not self.document:
             return
-        if self.document["kind"] == "mod_manifest":
+        if self.document['kind'] == 'mod_manifest' and not self.dirty():
             return self.validate_current_mod()
         try:
-            root = self._choose_project_source()
-            if root:
-                drafts = self.document["kind"] == "story"
-                self.submit(lambda: translation.inspect_source(root, drafts=drafts))
+            doc = self.document
+            edits = buffer_edits(doc, self.text.get('1.0', 'end-1c'))
+            self.submit(lambda: self.service.call('check', path=doc['path'], encoding=doc['encoding'],
+                                                  expected_revision=doc['revision'], edits=edits))
         except (OSError, AuthoringError) as error:
             self.fail(error)
 
@@ -954,19 +973,20 @@ class AuthorEditor:
         self.window.after(100, self.poll)
 
     def present(self, result, show_output=True):
-        files = result.get("files", [])
+        files = result.get('files', [])
         revisions = (files if isinstance(files, dict) else
                      {row["source_path"]: row["source_revision"] for row in files})
         if result.get("source_path"):
             revisions[result["source_path"]] = result.get("source_revision")
-        self.show_diagnostics([{**issue, "revision": revisions.get(issue.get("path"))}
-                               for issue in result.get("diagnostics", [])])
+        self.show_diagnostics([{**issue.get('source', {}), **issue,
+                                'revision': revisions.get(issue.get('path'), result.get('revision'))}
+                               for issue in result.get('diagnostics', [])])
         # Avoid duplicating entire import text / inventory in the receipt.
         visible = {key: value for key, value in result.items() if key not in ("candidate_text", "shared_header")
                    and (key != "files" or isinstance(value, dict))}
         self.put(self.output, json.dumps(visible, ensure_ascii=False, indent=2))
         self.status.set(f"{result.get('status', result.get('kind', '完成'))} · "
-                        f"行为：{result.get('behavior', '未验证')}")
+                        f"行为：{result.get('behavior', '未验证')} · Phase A：{result.get('phase_a_passed', False)} · 全部完成：{result.get('complete', False)}")
         if show_output:
             self.tabs.select(self.output_tab)
 

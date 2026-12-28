@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from tools.n01.batch import Profile, Session
 from tools.n01.compiler import PrivateRef, State
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 from tools.n01.terms import Expr, GetNum, Index, Literal, Method, Slot
 
 PROFILE = replace(Profile.native_rules(), load_order='emuera-enumerated-v1')
@@ -122,9 +122,9 @@ class OrderedArrayTests(unittest.TestCase):
                 self.assertEqual(op.value.value, value)
                 self.assertEqual((op.value.start, op.value.end), (start, end))
 
-    def test_fill_range_wire_shape(self):
+    def test_fill_range_rule_proof(self):
         built, _ = self.compile({'a.erb': '@SYSTEM_TITLE\nVARSET FLAG, 0, 300, 500\nRETURN\n'})
-        payload = json.loads(_pack(built))['units'][0]['ops'][0]
+        payload = _rule_proof(built)['units'][0]['ops'][0]
         self.assertEqual(payload['kind'], 'fill-row')
         self.assertEqual((payload['value']['start'], payload['value']['end']), (300, 500))
 
@@ -208,22 +208,22 @@ class OrderedArrayTests(unittest.TestCase):
                 live = [index for index in dest.indices
                         if isinstance(index, Index) and isinstance(index.value, term)]
                 self.assertEqual(len(live), 1, dest.indices)
-                payload = json.loads(_pack(built))['units'][0]['ops'][0]['value']['dest']
+                payload = _rule_proof(built)['units'][0]['ops'][0]['value']['dest']
                 self.assertIn('Index', json.dumps(payload['indices']))
                 self.assertEqual(json.dumps(payload).count(f'"type": "{term.__name__}"'), 1)
 
-    def test_ordered_saved_vector_and_shift_wire(self):
+    def test_ordered_saved_vector_and_shift_rule_proof(self):
         built, target = self.compile({
             'a.erh': '#DIM SAVEDATA Ledger, 20\n#DIMS Tags, 20\n#DIM Cursor\n',
             'a.erb': '@SYSTEM_TITLE\nledger:(NextCell()) = LOCAL\n'
                      'arrayshift TAGS, 1, LOCALS, cursor-1\nRETURN\n'
                      '@NextCell()\n#FUNCTION\nCursor += 1\nRETURNF Cursor\n'})
-        packet = json.loads(_pack(built))
-        store, shift = packet['units'][0]['ops'][:2]
+        proof = _rule_proof(built)
+        store, shift = proof['units'][0]['ops'][:2]
         self.assertEqual((store['kind'], store['value']['dest']['bank']), ('store', 'Ledger'))
         axis, = store['value']['dest']['indices']
         self.assertEqual((axis['type'], axis['value']['type']), ('Index', 'Method'))
-        self.assertEqual(packet['units'][axis['value']['target']]['name'], 'NextCell')
+        self.assertEqual(proof['units'][axis['value']['target']]['name'], 'NextCell')
         self.assertEqual(json.dumps(store).count('"type": "Method"'), 1)
         self.assertTrue(built.symbols.shared['Ledger'].save)
         self.assertEqual(shift['kind'], 'array-shift')

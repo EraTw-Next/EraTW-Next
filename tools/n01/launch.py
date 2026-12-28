@@ -5,7 +5,7 @@ catch foreign/mixed files, not a malicious owner rewriting both files and receip
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import errno
@@ -24,7 +24,8 @@ from tools.authoring.file_lock import document_lock
 from tools.compose_gemuera import PIN
 
 
-SLOT = re.compile(r'(?:sav/)?save[0-9]{2}\.sav')
+# E formats the Native menu's slots 0..1000 with a minimum width of two.
+SLOT = re.compile(r'(?:sav/)?(?:global|save(?:[1-9]?[0-9]{2}|1000))\.sav')
 DIGEST = re.compile('[0-9a-f]{64}')
 # CPython workspace names from this and previous launches. Only explicit recovery
 # inspects these directories; ordinary continuation reads the current pointer.
@@ -137,20 +138,26 @@ def _check_tables(sources: list[dict], files: dict[str, bytes]) -> None:
         seen.add(key)
 
 
-def _csv(root: Path) -> dict[str, bytes]:
-    # Only base CSV plus the engine’s standard Chara directory; no scripts or saves.
+def _csv(root: Path, *, binary=False) -> dict[str, bytes]:
+    # Only the CSV tree. No scripts, saves or external dependencies.
     entries = list(root.iterdir())
     if len(entries) != 1 or entries[0].name.upper() != 'CSV' or not _local(entries[0]).is_dir():
         raise ValueError('N01 --game must contain only the CSV directory')
-    return _tables(entries[0])
+    return _tables(entries[0], binary=binary)
 
 
-def _tables(directory: Path) -> dict[str, bytes]:
+def _tables(directory: Path, *, binary=False) -> dict[str, bytes]:
     files = {}
     def add(item: Path, prefix: str = '') -> None:
         relative = prefix + item.name
         key = relative.casefold()
-        if item.suffix.lower() != '.csv' or ':' in key or key in files:
+        if binary and not prefix and item.suffix.lower() == '.als' and item.name.isascii():
+            # Only the binary verifier ships the compiler's table registry.
+            from .symbols import TABLES
+            allowed = item.stem.upper() in TABLES
+        else:
+            allowed = item.suffix.lower() == '.csv'
+        if not allowed or ':' in key or '\\' in key or key in files:
             raise ValueError('Expected unique CSV files only')
         files[key] = (relative, _read(item))
     seen_chara = False
@@ -165,6 +172,8 @@ def _tables(directory: Path) -> dict[str, bytes]:
             add(item)
     if 'gamebase.csv' not in files:
         raise ValueError('N01 requires CSV/GAMEBASE.CSV')
+    if any(k.endswith('.als') and k[:-4] + '.csv' not in files for k in files):
+        raise ValueError('Missing CSV table for N01 alias')
     return dict(files.values())
 
 
@@ -185,6 +194,13 @@ def _slots(root: Path, *, allowed_dirs: tuple[str, ...] | None = None) -> dict[s
                 name = path.relative_to(root).as_posix()
                 if SLOT.fullmatch(name):
                     result[name] = _read(path)
+                elif name in ('global.sav.lock', 'sav/global.sav.lock') and (
+                        allowed_dirs is None or 'CSV' in allowed_dirs):
+                    # E leaves an empty desktop lock beside the global save.
+                    # It belongs only to the workspace, never to a generation.
+                    info = _local(path).stat()
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size:
+                        raise ValueError('Invalid N01 global save lock')
                 elif allowed_dirs and 'CSV' in allowed_dirs and name == 'setting.json':
                     # The host creates this beside CSV on startup. It is never a save.
                     info = _local(path).stat()
@@ -237,7 +253,98 @@ def _identity(digest: str, files: dict[str, bytes]) -> str:
     return _hash(json.dumps([PIN, digest, {k: _hash(v) for k, v in files.items()}], sort_keys=True).encode())
 
 
-def _check_snapshot(root: Path, digest: str, identity: str, *, kojo_pair: bool = False) -> None:
+_FIELDS = ('format', 'fileBytes', 'packageSha256', 'headerSha256', 'dirSha256',
+           'hostAbiAndTablesSha256', 'sourceManifestSha256', 'contentRevision')
+
+
+def _wire(identity: dict) -> str:
+    return ';'.join(str(identity[k]) for k in _FIELDS)
+
+
+def _receipt(text: str) -> dict:
+    fields = text.split(';')
+    if (len(fields) != len(_FIELDS) or fields[0] != 'ETWKJ001' or not fields[1].isdigit()
+            or not all(DIGEST.fullmatch(x) for x in fields[2:]) or fields[2] != fields[-1]):
+        raise ValueError('PACK_DIGEST invalid admission identity')
+    result = dict(zip(_FIELDS, fields))
+    result['fileBytes'] = int(fields[1])
+    return result
+
+
+def _native_tables(files):
+    return tuple(('CSV/' + name, sha256(data).digest()) for name, data in files.items())
+
+
+def verify_native(raw, files):
+    from tools.n01.binary_verify import verify_package
+    return verify_package(raw, tables=_native_tables(files), native=True)
+
+
+def _check_native_profile(pack, files, identity):
+    from tools.n01.binary_verify import PackageView, native_profile
+    if pack is None or pack.suffix.lower() != '.etw':
+        raise ValueError('PACK_CAPABILITY missing binary mount')
+    with pack.open('rb') as stream:
+        native_profile(PackageView(stream, identity), _native_tables(files))
+
+
+def _version(pack: Path, store: Path) -> Path:
+    # In a private cooperative store, file identity + change stamp is the lookup
+    # key only. An admission itself always contains the eight verified fields.
+    st = pack.stat()
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise ValueError(f'PACK_BOUNDS unsupported file {pack}')
+    if not 128 <= st.st_size <= 171_000_000:
+        raise ValueError(f'PACK_BOUNDS file={pack} bytes={st.st_size}')
+    key = repr((str(pack), st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size))
+    return _local(store / 'versions' / _hash(key.encode('utf-8')))
+
+
+@contextmanager
+def _stable_pack(pack: Path):
+    if not pack.is_file():
+        raise ValueError(f'PACK_MISSING file={pack}')
+    if os.name == 'nt':
+        # Deny both replacement and writing through other handles until child exit.
+        import _winapi
+        handle = _winapi.CreateFile(str(pack), 0x80000000, 1, 0, 3, 0x80, 0)
+        try:
+            yield
+        finally:
+            _winapi.CloseHandle(handle)
+    else:
+        with pack.open('rb'):
+            yield
+
+
+def _binary_selection(pack: Path, store: Path, files: dict[str, bytes]):
+    version = _version(pack, store)
+    cold = os.name == 'nt' and version.is_file()
+    if cold:
+        identity = _receipt(_read(version, limit=1024).decode('ascii'))
+        _check_native_profile(pack, files, identity)
+    else:
+        try:
+            identity = verify_native(_read(pack, limit=171_000_000), files)
+        except ValueError as error:
+            raise ValueError(f'{error} file={pack} phase=preflight') from error
+    if identity['fileBytes'] != pack.stat().st_size:
+        raise ValueError(f'PACK_BOUNDS file={pack} changed size')
+    return identity, version, cold
+
+
+def _check_snapshot(root: Path, digest: str, identity: str, *, kojo_pair: bool = False, pack=None) -> None:
+    receipt = _local(root.parent / 'native.identity')
+    if receipt.exists():
+        if (root.parent / 'native.json').exists():
+            raise ValueError('PACK_VERSION ambiguous snapshot')
+        fields = _receipt(_read(receipt, limit=1024).decode('ascii'))
+        files = _tables(root / 'CSV', binary=True)
+        _check_native_profile(pack, files, fields)
+        if (kojo_pair or fields['packageSha256'] != digest or any(_local(root / 'ERB').iterdir())
+                or _identity(digest, files) != identity):
+            raise ValueError('PACK_DIGEST changed ETWKJ001 snapshot')
+        return
     path = root.parent / 'native.json'
     if kojo_pair:
         from tools.n01 import kojo_parts
@@ -269,24 +376,43 @@ class Session:
     vault: Path
     _lifetime: _Lifetime = field(default_factory=_Lifetime, repr=False, compare=False)
     _kojo_pair: bool = False
+    _binary: tuple[Path, Path, str] | None = None
 
     def _verify_snapshot(self) -> None:
+        if self._binary:
+            pack, version, wire = self._binary
+            if (self.env.get('ERATW_N01_PACK') != str(pack) or self.env.get('ERATW_N01_IDENTITY') != wire
+                    or _version(pack, self.vault.parent) != version
+                    or _read(self.game.parent / 'native.identity', limit=1024) != wire.encode('ascii')):
+                raise ValueError(f'PACK_DIGEST changed session file={pack}')
         if self._kojo_pair and (self.env.get('ERATW_N01_KOJO_PAIR') != '2'
                                 or self.env.get('ERATW_N01_LOCAL_LARGE_PACK') != '384'):
             raise ValueError('N01 pair mode changed')
-        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name, kojo_pair=self._kojo_pair)
+        _check_snapshot(self.game, self.env['ERATW_N01_SHA256'], self.vault.name, kojo_pair=self._kojo_pair,
+                        pack=self._binary[0] if self._binary else None)
 
     def run(self, command, *, cwd, env) -> int:
         """Run inside prepare's lock. Only a completed publication permits cleanup."""
         self._lifetime.protect()
         code = subprocess.call(command, cwd=cwd, env=env)
+        if self._binary:
+            pack, version, wire = self._binary
+            if code:
+                raise ValueError(f'ETWKJ001 host rejected file={pack} exit={code}; see first PACK diagnostic')
+            admitted = self.game.parent / 'admitted.identity'
+            if not admitted.is_file() or _read(admitted, limit=1024) != wire.encode('ascii'):
+                raise ValueError(f'PACK_DIGEST missing native admission file={pack}')
+            self._verify_snapshot()
+            if not version.exists():
+                version.parent.mkdir(mode=0o700, exist_ok=True)
+                admitted.replace(version)
         if code == 0:
             self.publish()
         return code
 
     def verify(self) -> None:
         """Recheck the private snapshot, never reselect the original inputs after build."""
-        if Path(self.env['ERATW_N01_PACK']) != self.game.parent / 'native.json':
+        if not self._binary and Path(self.env['ERATW_N01_PACK']) != self.game.parent / 'native.json':
             raise ValueError('N01 snapshot changed')
         self._verify_snapshot()
         if _slots(self.game) != _restore(self.vault):
@@ -336,6 +462,13 @@ def _selection(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | N
     if (store.is_relative_to(game) or game.is_relative_to(store) or pack.is_relative_to(store)
             or pack.is_relative_to(game) or pack.suffix.lower() in {'.erb', '.erh', '.story', '.sav'}):
         raise ValueError('Separate game, native pack and N01 save paths required')
+    if pack.suffix.lower() == '.etw':
+        if kojo_pair_sha256 is not None:
+            raise ValueError('PACK_VERSION invalid paired binary selection')
+        files = _csv(game, binary=True)
+        identity, version, cold = _binary_selection(pack, store, files)
+        digest = identity['packageSha256']
+        return store / _identity(digest, files), (_wire(identity), version, cold), digest, files
     if kojo_pair_sha256 is None:
         raw = _read(pack)
         sources = _check_pack(raw)
@@ -369,7 +502,7 @@ def _locked_store(store: Path, *, create: bool = False):
         raise ValueError('Expected an empty or previously initialized N01 save store')
     with exclusive(lock, read_only_ok=not create):
         for item in store.iterdir():
-            if item.name == 'session.lock':
+            if item.name == 'session.lock' or item.name == 'versions' and _local(item).is_dir():
                 continue
             if not (DIGEST.fullmatch(item.name) or WORKSPACE.fullmatch(item.name)) or not _local(item).is_dir():
                 raise ValueError('Expected a dedicated N01 save store')
@@ -385,7 +518,15 @@ def _require_space(folder: Path, required: int) -> None:
 
 @contextmanager
 def prepare(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None = None,
-            sound_root: Path | None = None):
+            sound_root: Path | None = None, expected_sha256: str | None = None):
+    pack = _local(pack)
+    with _stable_pack(pack) if pack.suffix.lower() == '.etw' else nullcontext():
+        with _prepare(game, pack, store, kojo_pair_sha256, sound_root, expected_sha256) as session:
+            yield session
+
+
+@contextmanager
+def _prepare(game, pack, store, kojo_pair_sha256, sound_root, expected_sha256):
     """Freeze selection before build. Only a pinned private receipt opts into paired input."""
     game, pack, store = map(_local, (game, pack, store))
     if sound_root is not None:
@@ -395,7 +536,14 @@ def prepare(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None
             raise ValueError('Invalid native sound directory')
     vault, raw, digest, files = _selection(game, pack, store, kojo_pair_sha256=kojo_pair_sha256)
     pair = kojo_pair_sha256 is not None
-    packets = raw if pair else {'native.json': raw}
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError(f'PACK_DIGEST file={pack} mismatched candidate')
+    binary = pack.suffix.lower() == '.etw'
+    if binary:
+        wire, version, cold = raw
+        packets = {'native.identity': wire.encode('ascii')}
+    else:
+        packets = raw if pair else {'native.json': raw}
     with _locked_store(store, create=True):
         slots = _restore(vault)
         _require_space(store, sum(map(len, packets.values())) + sum(map(len, files.values())) + sum(map(len, slots.values())))
@@ -413,12 +561,15 @@ def prepare(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None
                 csv.parent.mkdir(exist_ok=True)
                 csv.write_bytes(data)
             _write_slots(root, slots)
-            frozen = work / 'native.json'
+            frozen = pack if binary else work / 'native.json'
             for name, payload in packets.items():
                 (work / name).write_bytes(payload)
             del raw, packets, payload
             env = clean_environment()
             env.update(ERATW_N01_PACK=str(frozen), ERATW_N01_SHA256=digest)
+            if binary:
+                env.update(ERATW_N01_IDENTITY=wire, ERATW_N01_ADMISSION='cold' if cold else 'import',
+                           ERATW_N01_VERSION=version.name)
             if sound_root is not None:
                 env['ERATW_N01_SOUND_ROOT'] = str(sound_root)
             if pair:
@@ -426,14 +577,14 @@ def prepare(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: str | None
             for key in ('APPDATA', 'LOCALAPPDATA', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'):
                 (work / key).mkdir()
                 env[key] = str(work / key)
-            yield Session(root, env, vault, lifetime, pair)
+            yield Session(root, env, vault, lifetime, pair, (pack, version, wire) if binary else None)
         finally:
             lifetime.locked = False
             if not lifetime.retain:
                 shutil.rmtree(work)
 
 
-def _recovery_slots(vault: Path, digest: str, source_id: str, *, kojo_pair: bool = False) -> dict[str, bytes]:
+def _recovery_slots(vault: Path, digest: str, source_id: str, *, kojo_pair: bool = False, pack=None) -> dict[str, bytes]:
     # IDs are single native basenames, never caller-supplied paths or a moving 'current'.
     if not isinstance(source_id, str):
         raise ValueError('Invalid N01 recovery source')
@@ -442,7 +593,7 @@ def _recovery_slots(vault: Path, digest: str, source_id: str, *, kojo_pair: bool
     if not WORKSPACE.fullmatch(source_id):
         raise ValueError('Invalid N01 recovery source')
     root = vault.parent / source_id / 'game'
-    _check_snapshot(root, digest, vault.name, kojo_pair=kojo_pair)
+    _check_snapshot(root, digest, vault.name, kojo_pair=kojo_pair, pack=pack)
     slots = _slots(root, allowed_dirs=('CSV', 'ERB', 'sav'))
     if not slots:
         raise ValueError('No native slots to recover')
@@ -467,7 +618,7 @@ def recovery_sources(game: Path, pack: Path, store: Path, *, kojo_pair_sha256: s
             session = bool(WORKSPACE.fullmatch(source_id))
             root = store / source_id / 'game' if session else vault / source_id
             try:
-                slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None)
+                slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None, pack=pack)
                 modified = max(_local(root / name).stat().st_mtime for name in slots)
             except (OSError, ValueError):
                 continue  # Foreign snapshots and partial writes are not selectable.
@@ -486,7 +637,7 @@ def recover_to(game: Path, pack: Path, store: Path, source_id: str, destination:
         raise ValueError('Expected a new, separate N01 recovery destination')
     vault, _, digest, _ = _selection(game, pack, store, kojo_pair_sha256=kojo_pair_sha256)
     with _locked_store(store):
-        slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None)
+        slots = _recovery_slots(vault, digest, source_id, kojo_pair=kojo_pair_sha256 is not None, pack=pack)
         destination.parent.mkdir(parents=True, exist_ok=True)
         _require_space(destination.parent, sum(map(len, slots.values())) + 64)
         with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:

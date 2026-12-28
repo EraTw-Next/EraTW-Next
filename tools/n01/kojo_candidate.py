@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import argparse
 import csv
-from collections import Counter, defaultdict
-from dataclasses import asdict, replace
+from collections import Counter, defaultdict, deque
+from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -16,6 +16,7 @@ import re
 
 from . import kojo_calls as kc, kojo_common, kojo_indices, kojo_output, kojo_routes, kojo_slots, kojo_state
 from . import kojo_support, kojo_touch, kojo_wardrobe
+from .w3_f0d1 import CounterArm, counter_arm
 from . import kojo_dialect
 from . import kojo_expressions
 from . import kojo_finish_c, kojo_public_events, kojo_public_status, kojo_counter
@@ -37,13 +38,13 @@ from . import kojo_author, kojo_lexical, kojo_private
 from . import kojo_dispatch, kojo_equipment
 from . import kojo_events, kojo_finish, kojo_finish_a as kfa
 from . import kojo_battle, kojo_kitchen
-from . import kojo_compact, kojo_frames, kojo_functions, kojo_helpers, kojo_train
+from . import kojo_frames, kojo_functions, kojo_helpers, kojo_train
 from .batch import Profile, Session, Source, _template, _try_steps
 from .compiler import BitWrite, COMPILER, IR_VERSION, PrivateRef, lower
 from .inert import inert_reason
 from .kojo_delta import BASE, PERSONAL, digest, write_csv
 from . import kojo_parts
-from .pack import PackReceipt, _encode, _pack, _publish
+from .pack import PackReceipt, _encode, _full_gate, _pack, _publish
 from .review import input_id
 from .terms import Call, Format, FormCall, Invalid, Slot, TextStore, calls
 
@@ -115,8 +116,10 @@ def _previous_edges(retain, names, *, kojo_pair=False):
     return (result, disk_size) if kojo_pair else result
 
 
-def _optional_miss(unit, op, targets):
-    return (b1.optional_miss(op, targets, unit) or b2.optional_miss(unit, op, targets)
+def _optional_miss(unit, op, targets, declared=()):
+    return (op.kind in ('trycall', 'tryjump') and type(op.value) is Call
+            and op.value.name not in targets and op.value.name not in declared and None not in op.value.args
+            or b1.optional_miss(op, targets, unit) or b2.optional_miss(unit, op, targets)
             or b4.optional_miss(unit, op, targets))
 
 
@@ -132,7 +135,8 @@ def _native_queries(group, held, redirects):
     return tuple(project(unit) for unit in group)
 
 
-def _dependencies(unit, known, package, extensions, failures, previous_edges, *, empty_color=None, c_sites=None, counter_keys=()):
+def _dependencies(unit, known, package, extensions, failures, previous_edges, *, empty_color=None, c_sites=None,
+                  counter_keys=(), declared=(), optional=None):
     result = set()
     for op in unit.ops:
         if op.kind in ('begin', 'restart', 'call-form', 'call-form-args', 'call-form-method',
@@ -168,8 +172,10 @@ def _dependencies(unit, known, package, extensions, failures, previous_edges, *,
                 raise Invalid('dynamic-target')
         for edge in calls(op.value):
             if (edge is op.value and not package.opaque and not package.labels[edge.name]
-                    and _optional_miss(unit, op, known)):
-                # The executable TRY remains; it is not a dependency or a hit.
+                    and _optional_miss(unit, op, known, declared)):
+                # The executable TRY remains; nested argument calls are still checked.
+                if optional is not None:
+                    optional.add((unit.name, op.at.line, edge.name))
                 continue
             try:
                 # An author's actual no-op color callback is a legitimate CALL, not a missing helper.
@@ -330,6 +336,70 @@ class KojoSession(Session):
         self.provenance = {}
         self.failures = {}
         self.owners = {}
+        self.diagnostics = []
+        self.complete = False
+        self.optional_misses = set()
+
+    def _collect_diagnostics(self, rows, unchanged, incoming):
+        # Selection collapses unchanged wrappers and closure failures. Walk direct
+        # edges backwards instead, once per first cause, including rejected roots.
+        sites = {r['name'].casefold(): r for r in rows if not r['conflict']}
+        parents = defaultdict(set)
+        for caller, targets in unchanged.items():
+            for target in targets:
+                parents[target].add(caller)
+        for caller in (self.unresolved.keys() | incoming.keys()) - self.selected:
+            targets = {target for _, reason, target in self.unresolved.get(caller, ())
+                       if target and reason != 'blocked-closure'}
+            if caller in incoming and caller not in self.trace.blocked:
+                direct = {c.name for op in incoming[caller].ops for c in calls(op.value)
+                          if (caller, op.at.line, c.name) not in self.optional_misses}
+                wrappers = direct & unchanged.keys()
+                if wrappers:
+                    targets -= _through_unchanged(wrappers, unchanged, targets)
+                targets.update(direct)
+            for target in targets - self.selected:
+                parents[target].add(caller)
+
+        def source(name, path, line):
+            row = sites.get(name, {})
+            return dict(path=path, first=line, last=line, actor=row.get('actor'),
+                        author=row.get('author'), event=row.get('name', name))
+
+        causes = {k: (error['path'], error['line'], error['cause']) for k, error in self.trace.errors.items()}
+        for key, (line, target) in self.failures.items():
+            if key in self.selected or key in causes or key in self.trace.blocked:
+                continue
+            reason = self.reasons.get(key)
+            if reason == 'blocked-closure' or target and target in self.failures:
+                continue
+            row = sites.get(key, {})
+            causes[key] = row.get('path'), line, reason
+        for key, (path, line, cause) in causes.items():
+            paths = {key: [key]}
+            pending = deque([key])
+            while pending:
+                node = pending.popleft()
+                for parent in sorted(parents[node]):
+                    if parent not in paths:
+                        paths[parent] = [parent, *paths[node]]
+                        pending.append(parent)
+            entries = [k for k in paths if sites.get(k, {}).get('kind') == 'event']
+            projection = key in self.trace.errors
+            if not entries and not projection:
+                continue
+            target = self.failures.get(key, (None, ''))[1]
+            code = self.trace.errors[key]['code'] if projection else 'REQUIRED_DEPENDENCY' if target else cause
+            if target:
+                for entry in entries:
+                    if target not in paths[entry]:
+                        paths[entry].append(target)
+            self.diagnostics.append(dict(
+                code=code, severity='error' if entries else 'warning', stage='projection' if projection else 'link',
+                source=source(key, path, line), related=[source(k, sites[k]['path'], sites[k]['line']) for k in entries],
+                via=[paths[k] for k in entries] or [[key]], cause=cause, message=f'{key}: {cause}',
+                hint='修复首个失败依赖后重新绑定受影响入口'))
+        self.diagnostics.sort(key=lambda d: (d['source']['path'] or '', d['source']['first'] or 0, d['code']))
 
     def _known_train(self, manifest, profile):
         if not self.baseline:
@@ -352,6 +422,10 @@ class KojoSession(Session):
         self.reasons.clear()
         self.provenance.clear()
         self.failures.clear()
+        self.trace = v22h.ProjectionTrace()
+        self.diagnostics.clear()
+        self.optional_misses.clear()
+        self.complete = False
         self.unresolved = defaultdict(set)
         self.private_runtime = {}
         old = {u.name: (path, u) for path, group in build.files.items() for u in group
@@ -440,7 +514,7 @@ class KojoSession(Session):
             if ((actor not in old_roles or old_roles[actor] != new_roles.get(actor))
                     and not kojo_alternate.identified(projection, r)):
                 reason = 'actor-identity'
-            elif (actor, author) not in resolver or unique[k] != 1 or r['conflict']:
+            elif (actor, author) not in resolver or not _candidate_name_unique(r, rows) or r['conflict']:
                 reason = 'ambiguous-owner'
             elif not helper and (not k.startswith('m_kojo_') or not re.fullmatch(r'\w+', k) or k.upper() != r['name'].upper()):
                 reason = 'outside-kojo'
@@ -595,7 +669,7 @@ class KojoSession(Session):
             for module in (v22s, v22p, v22r, v22t, v22v):
                 counter_ports.update(module.prepare(*args22))
             counter_ports.update(v22w.prepare(*args22, old))
-            counter_ports.update(v22h.prepare(*args22, counter_ports))
+            counter_ports.update(v22h.prepare(*args22, counter_ports, trace=self.trace))
             if fairies:
                 counter_ports.update(v22f.prepare(self.new, fair.scope_for(extended, fair_raw, fair_decl),
                                                   package, project_in, dict(build.profile.aliases)))
@@ -683,7 +757,8 @@ class KojoSession(Session):
                     raw, method_scope = v22f.project(raw, requests, held, method_scope, counter_ports)
                 raw, method_scope = v22v.project(raw, requests, held, method_scope, counter_ports, ready)
                 for module in (v22t, v22w, v22h, v22r, v22p, v22s):
-                    raw, method_scope = module.project(raw, requests, held, method_scope, counter_ports)
+                    options = {'trace': self.trace} if module is v22h else {}
+                    raw, method_scope = module.project(raw, requests, held, method_scope, counter_ports, **options)
                 group = a4.lower(raw, requests, held, self.new, package, unique, project_in,
                                  folder=folder, aliases=dict(build.profile.aliases), symbols=method_scope)
             else:
@@ -788,6 +863,9 @@ class KojoSession(Session):
                     # A real public color with omitted ARG, not a private
                     # helper. All other potential captures were rejected.
                     extension = False
+                if key in self.trace.blocked:
+                    self.reasons[key] = 'blocked-dependency'
+                    continue
                 if not u or u.source_name != r['name'] or not u.ops or u.issues:
                     self.reasons[key] = u.issues[0].code if u and u.issues else 'unsupported-unit'
                     if u and u.issues:
@@ -966,6 +1044,14 @@ class KojoSession(Session):
                 unchanged[name] = {c.name for op in unit.ops for c in calls(op.value)}
                 if color_only:
                     self.old_color_helpers.add(name)
+        if shared:
+            proofs = _explicit_shared_edges(rows, ((kc._book(index.get(key)), unit)
+                                                   for key, unit in incoming.items()))
+            for consumer, name in proofs:
+                if name in kojo_common._FAIRY_METHODS and consumer in shared and name in index:
+                    shared[consumer, name] = index[name]
+            fair_grants = fair_grants - kojo_common._FAIRY_METHODS.keys()
+
         def owns(row, deps, needs):
             visible = kc.book_dependencies(deps, unchanged, changed)
             visible = fair.local_edges(row, deps, visible, fair_grants)
@@ -991,6 +1077,10 @@ class KojoSession(Session):
             for op in unit.ops:
                 for edge in calls(op.value):
                     target = known.get(edge.name)
+                    if (edge is op.value and not package.opaque and not package.labels[edge.name]
+                            and _optional_miss(unit, op, known, unique)):
+                        self.optional_misses.add((key, op.at.line, edge.name))
+                        continue
                     try:
                         kc.checked_edge(op, edge, target, package)
                     except Invalid as exc:
@@ -1033,7 +1123,8 @@ class KojoSession(Session):
                         empty_color = color
                 deps = _dependencies(u, targets_for_calls, package, extensions, self.failures,
                                      self.previous_edges, empty_color=empty_color,
-                                     c_sites=(self.finish_c,r) if self.finish_c else None, counter_keys=counter_keys)
+                                     c_sites=(self.finish_c,r) if self.finish_c else None, counter_keys=counter_keys,
+                                     declared=unique, optional=self.optional_misses)
                 if self.finish_c and not deps.isdisjoint(self.finish_c.ports):
                     deps.update(self.finish_c.required(deps,targets_for_calls,package))
                 if touch and deps.intersection(('print_strw','print_strl','j98_print_str')):
@@ -1229,9 +1320,14 @@ class KojoSession(Session):
                 self.selected.update(bundle)
                 self.budget -= size
                 count += added
-        if not self.selected:
-            counts = Counter(self.reasons.values()).most_common(8)
-            raise ValueError(f'No complete kojo entry chains; roots={len(roots)}, rejected={counts}')
+        for key, error in self.trace.errors.items():
+            self.reasons[key] = error['code']
+            self.failures[key] = (error['line'], error.get('target', ''))
+        for key, required in self.trace.blocked.items():
+            self.reasons.setdefault(key, 'blocked-dependency')
+            self.failures.setdefault(key, min(required))
+            self.unresolved[key].update((line, 'blocked-dependency', dep) for line, dep in required)
+
         # Diagnostic graph only: preserve all unselected edges, including
         # second and subsequent blockers that first-failure reporting hides.
         for caller, deps in edges.items():
@@ -1240,6 +1336,10 @@ class KojoSession(Session):
         for caller, (line, target) in self.failures.items():
             if caller not in self.selected and not self.unresolved.get(caller):
                 self.unresolved[caller].add((line,self.reasons.get(caller,'unresolved'),target))
+        self._collect_diagnostics(rows, unchanged, incoming)
+        if not self.selected:
+            counts = Counter(self.reasons.values()).most_common(8)
+            raise ValueError(f'No complete kojo entry chains; roots={len(roots)}, rejected={counts}')
         self.command_sites.intersection_update(self.selected)
         if self.command_sites:
             extra = kojo_dispatch.finalize(leaves, self.command_sites, scope, targets, _size)
@@ -1298,7 +1398,10 @@ class KojoSession(Session):
             merged = kojo_finish.install(merged, sources)
         if self.baseline:
             merged = ext22.append(merged, sources, self.extension_header, self.selected)
-        return merged
+        scopes, public_actor_nos, shared_edges = _build_w3_metadata(
+            merged, rows, previous, shared, self.provenance)
+        return replace(merged, scopes=scopes, public_actor_nos=public_actor_nos,
+                       shared_edges=shared_edges)
 
     def _merge(self, build, package, sources, old, frozen, index):
         files = dict(build.files)
@@ -1382,7 +1485,599 @@ def _bound_chains(files, owners, bridges=None, participants=None):
     return routed, chains
 
 
-def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False):
+def candidate_result(rows, *, contract_ok, build_ok, diagnostics=(), base=None, checks=None):
+    """One pass over actual coverage. Only the build owner supplies verified checks;
+    a bound event is not evidence of execution, a signed difference or source closure.
+    """
+    checks = checks or {}
+    total = coverage = skips = None
+    events = Counter()
+    routed = chain = None
+    if rows is not None:
+        total = coverage = routed = chain = 0
+        for row in rows:
+            bound = row['chain'] in (True, 'True')
+            routed += row['routed'] in (True, 'True')
+            chain += bound
+            if (row['kind'] == 'event' and row['status'] in ('added', 'changed')
+                    and row['output'] in (True, 'True')):
+                total += 1
+                if bound:
+                    coverage += 1
+                    events[row['status']] += 1
+        skips = total - coverage
+    added = coverage - base if base is not None and coverage is not None else None
+    counts = {key: checks.get(key) for key in ('unresolved_text', 'unsigned_differences', 'semantic_errors',
+              'missing', 'tier2_pending', 'unselected_author', 'native_silent', 'not_triggered')}
+    syntax = checks.get('syntax_validation', 'indeterminate')
+    publishable = (contract_ok is True and build_ok is True and syntax == 'passed' and skips == 0
+                   and not any(d['severity'] == 'error' for d in diagnostics)
+                   and all(counts[k] == 0 for k in ('unresolved_text', 'unsigned_differences', 'semantic_errors', 'missing')))
+    phase_a = publishable and checks.get('phase_a_passed') is True
+    return dict(base=base, added=added, coverage=coverage, total=total, skips=skips,
+                events=dict(events) if rows is not None else None, routed=routed, chain=chain,
+                diagnostics=list(diagnostics), contract_ok=contract_ok, syntax_validation=syntax,
+                build_ok=build_ok, publishable=publishable, phase_a_passed=phase_a,
+                complete=phase_a and counts['tier2_pending'] == 0, **counts)
+
+
+def inspect_candidate(directory):
+    """Read a historical candidate without issuing a receipt or trusting its complete bit."""
+    directory = Path(directory)
+    summary = json.loads(directory.with_name(directory.name + '-汇总.json').read_bytes())
+    with (directory / 'coverage.csv').open(encoding='utf-8-sig', newline='') as stream:
+        result = candidate_result(csv.DictReader(stream), contract_ok=summary.get('contract_ok'),
+                                  build_ok=summary.get('contract_ok'), base=summary.get('base'))
+    with directory.with_name(directory.name + '-跳过.csv').open(encoding='utf-8-sig', newline='') as stream:
+        skips = sum(1 for _ in csv.DictReader(stream))
+    if skips != result['skips'] or any(summary.get(k) != result[k] for k in ('total', 'coverage', 'added', 'skips')):
+        raise ValueError('Candidate coverage does not match the original summary and skips')
+    return result
+
+
+PUBLIC_ACTOR = 0xffffffff
+
+
+def _route_identity(row):
+    """Return only an explicitly supplied route tuple; never infer it from a name."""
+    for key in ('route', 'event_route', 'route_key'):
+        if row.get(key) is not None:
+            value = row[key]
+            return tuple(value) if isinstance(value, list) else value
+    fields_ = ('eventClass', 'eventKey', 'variant')
+    if all(row.get(key) is not None for key in fields_):
+        return tuple(row[key] for key in fields_)
+    return None
+
+
+def _candidate_name_unique(row, rows):
+    """Allow same-book routed events only; a cross-book duplicate never wins by count."""
+    book = kc._book(row)
+    matches = [other for other in rows if other.get('name', '').casefold() == row['name'].casefold()]
+    if not book or any(kc._book(other) != book for other in matches):
+        return False
+    if len(matches) == 1:
+        return True
+    if any(other.get('kind') != 'event' for other in matches):
+        return False
+    routes = [_route_identity(other) for other in matches]
+    return all(route is not None for route in routes) and len(set(routes)) == len(routes)
+
+
+def _explicit_shared_edges(rows, scoped_units=()):
+    """Pin the three books, then require typed evidence for each extra helper."""
+    from .terms import Method, is_text
+    names = Counter(row.get('name', '').casefold() for row in rows)
+    helper = next((row for row in rows if row.get('name', '').casefold() == kojo_common._TF), None)
+    if (not helper or names[kojo_common._TF] != 1 or helper.get('kind') != 'auxiliary'
+            or helper.get('actor') != 5 or helper.get('status') != 'added' or helper.get('conflict')
+            or helper.get('raw_hash') != kojo_common._HELPER
+            or helper.get('author') != '幻想乡最完美的三妖精' or not kc._book(helper)):
+        return {}
+    books = {}
+    for actor, digest_ in kojo_common._REGISTERS.items():
+        key = f'm_kojo_k{actor}_1'
+        matches = [row for row in rows if row.get('name', '').casefold() == key]
+        if (len(matches) != 1 or names[key] != 1 or matches[0].get('kind') != 'resolver'
+                or matches[0].get('status') != 'added' or matches[0].get('conflict')
+                or matches[0].get('actor') != actor or matches[0].get('author') != helper['author']
+                or matches[0].get('raw_hash') != digest_ or not kc._book(matches[0])):
+            return {}
+        books[actor] = kc._book(matches[0])
+    if books[5] != kc._book(helper):
+        return {}
+    edges = {(books[actor], kojo_common._TF): books[5] for actor in (6, 7)}
+    if books != fair.BOOKS:
+        return edges
+    providers, consumers = defaultdict(list), defaultdict(set)
+    for book, unit in scoped_units:
+        if unit.name in kojo_common._FAIRY_METHODS:
+            providers[unit.name].append((book, unit))
+        if book not in (books[6], books[7]) or unit.issues:
+            continue
+        for op in unit.ops:
+            for call in calls(op.value):
+                if (type(call) is Method and call.name in kojo_common._FAIRY_METHODS
+                        and len(call.args) == len(kojo_common._FAIRY_METHODS[call.name][1])
+                        and all(a is not None and not is_text(a) for a in call.args)):
+                    consumers[call.name].add(book)
+    for name, (digest_, params) in kojo_common._FAIRY_METHODS.items():
+        if names[name] != 1 or len(providers[name]) != 1:
+            continue
+        row = next(r for r in rows if r['name'].casefold() == name)
+        book, unit = providers[name][0]
+        if (row.get('kind') != 'auxiliary' or row.get('status') != 'added' or row.get('conflict')
+                or row.get('raw_hash') != digest_ or kc._book(row) != books[5] or book != books[5]
+                or unit.issues or not unit.method or unit.returns != 'int' or unit.empty_candidate
+                or tuple(p.dest.bank for p in unit.params) != params
+                or any(p.default is None or is_text(p.dest) for p in unit.params)
+                or not any(op.kind == 'return-method' and op.value is not None for op in unit.ops)
+                or any(op.kind in ('placeholder', 'fallthrough') for op in unit.ops)):
+            continue
+        for consumer in consumers[name]:
+            edges[consumer, name] = book
+    return edges
+
+
+def _build_w3_metadata(build, rows, previous, shared, provenance=None):
+    prefix = (BASE / PERSONAL).as_posix() + '/'
+    provenance = provenance or {}
+    records = list(rows) + list(previous.values())
+
+    def logical_book(row):
+        path = row.get('old_path') or row.get('path')
+        if not path:
+            return None
+        return kc._book({**row, 'path': path})
+
+    def public_scope(row):
+        if row.get('actor') == PUBLIC_ACTOR or (row.get('kind') == 'public' and row.get('actor') is None):
+            return ('public', PUBLIC_ACTOR)
+        return None
+
+    def fallback_scope(path):
+        normalized = path.replace('\\', '/')
+        return ('public', PUBLIC_ACTOR) if not normalized.startswith(prefix) else ('unscoped', normalized)
+
+    by_loc = {(r.get('path'), int(r['line'])): r for r in records if r.get('path') and r.get('line')}
+    path_scopes = {}
+    for row in records:
+        path = row.get('path')
+        if not path:
+            continue
+        scope = public_scope(row) or logical_book(row) or fallback_scope(path)
+        path_scopes.setdefault(path, scope)
+        canonical = row.get('old_path')
+        if canonical:
+            path_scopes.setdefault(canonical, scope)
+    scopes, public_actor_nos = {}, {}
+    for path, group in build.files.items():
+        source_path = provenance.get(path, path)
+        fallback = path_scopes.get(source_path, fallback_scope(source_path))
+        for slot, unit in enumerate(group):
+            scope = path_scopes.get(source_path, fallback)
+            row = by_loc.get((source_path, unit.header.line)) or by_loc.get((path, unit.header.line))
+            if row:
+                scope = public_scope(row) or logical_book(row) or fallback_scope(source_path)
+            scopes[path, slot] = scope
+            if scope == ('public', PUBLIC_ACTOR):
+                public_actor_nos[path, slot] = PUBLIC_ACTOR
+    shared_edges = {}
+    for key, owner in shared.items():
+        consumer, name = key if len(key) == 2 else (key, kojo_common._TF)
+        owner_book = logical_book(owner)
+        consumer_row = next((row for row in records if kc._book(row) == consumer), None)
+        consumer_book = logical_book(consumer_row) if consumer_row else consumer
+        if consumer_book and owner_book and owner['name'].casefold() == name:
+            shared_edges[(consumer_book, name)] = owner_book
+    return scopes, public_actor_nos, shared_edges
+
+
+@dataclass
+class FullInventory:
+    manifest: tuple
+    units: list
+    blocked: list
+    owners: dict
+    events: dict
+    gaps: dict
+    source_ranges: dict
+    retained: dict
+    linked: bool
+    ordered_winners: dict | None = None
+    verified_sites: frozenset = frozenset()
+    original_intervals: tuple = ()
+    symbols: object | None = None
+    # W3 identity/evidence maps retain the real directory boundary and public actor proof.
+    scopes: dict | None = None
+    public_actor_nos: dict | None = None
+    shared_edges: dict = field(default_factory=dict)
+    xml_pages: dict = field(default_factory=dict)
+    table_pages: dict = field(default_factory=dict)
+    scene_order: tuple = ()
+    frozen_targets: dict = field(default_factory=dict)
+    counter_arm: CounterArm | None = None
+
+    def get_owner(self, block):
+        src, unit, _ = self.units[block-1]
+        if unit.name in ('system_title', 'system_loadend'):
+            return ('system', unit.name)
+        return self.owners.get((src.path, unit.header.line), (None, src.path))
+
+
+def full_inventory(root, build, profile, ledger, gaps, events, report):
+    """Preserve every source, including failed declarations and unselected books.
+
+    If global declaration binding fails, file-local compilation is measurement
+    only. No resulting graph may be passed off as a linked native candidate.
+    """
+    from .batch import Build, game_inputs
+    from .kojo_delta import read_tree, OUTPUT
+    from .symbols import Symbols
+    from tools.authoring.validation import analyze, DiagnosticReport
+    paths = game_inputs(root)
+    if build is None:
+        manifest = []
+        for path in paths:
+            data = path.read_bytes()
+            manifest.append(Source(path.relative_to(root).as_posix(), sha256(data).hexdigest(),
+                                   'utf-8-sig' if data.startswith(b'\xef\xbb\xbf') else 'utf-8'))
+        manifest = tuple(manifest)
+    else:
+        manifest = build.manifest
+    digests = {s.path: s.digest for s in manifest}
+    if {p.relative_to(root).as_posix() for p in paths} != digests.keys():
+        raise ValueError('WRITE_CONFLICT: source tree changed during inventory')
+    original = defaultdict(list)
+    for r in ledger:
+        if r['coverage_kind'] in ('ORIGINAL_AUTHOR', 'ORIGINAL_DISPATCH', 'RETAIN_DYNAMIC'):
+            original[r['source_path']].append(r)
+        if digests.get(r['source_path']) != r['source_sha256']:
+            raise ValueError(f"W1 source drift: {r['function_id']} {r['source_path']}")
+    books, meta = read_tree(root)
+    selected_counter = counter_arm(books, digests, build.inactive_paths | set(build.inert)) if build else None
+    owners, event_keys, blocked = {}, {}, []
+    scopes, public_actor_nos = {}, {}
+    shared_rows = [dict(f, status='added', book_type=book.category)
+                   for book in books if book.active for f in book.functions]
+    for book in books:
+        for f in book.functions:
+            loc = f['path'], f['line']
+            if book.directory:
+                owners[loc] = (book.actor, book.author)
+                scopes[loc] = (book.actor, book.author, tuple(book.directory.split('/')))
+            elif book.actor is None and not book.directory:
+                scopes[loc] = ('public', PUBLIC_ACTOR)
+                public_actor_nos[loc] = PUBLIC_ACTOR
+            else:
+                scopes[loc] = ('unassigned', book.directory)
+            if f['kind'] == 'event' and not f['conflict'] and book.active:
+                event_keys[loc] = ('kojo', book.actor, book.author, 'event', f['key'], '')
+    del books
+    for path in meta['unnumbered']:
+        blocked.append((path, 1, 'unassigned author'))
+    for row in events:
+        loc = row['路径相对4.981'], int(row['首行'])
+        event_keys[loc] = ('kojo', int(row['角色']), row['作者'], 'event', row['入口'], '')
+        book = kc._book(dict(path=loc[0], actor=int(row['角色']), author=row['作者']))
+        if book:
+            scopes.setdefault(loc, book)
+    if build is None:
+        from .batch import scan_game_symbols
+        def read(src):
+            raw = (root / src.path).read_bytes()
+            if sha256(raw).hexdigest() != src.digest:
+                raise ValueError('WRITE_CONFLICT: ' + src.path)
+            return raw
+        try:
+            symbols, _ = scan_game_symbols(manifest, read, profile)
+        except ValueError as exc:
+            # Fall back only for measurement. Keep the entire original error.
+            if str(exc).startswith('WRITE_CONFLICT:'):
+                raise
+            blocked.append(('<declarations>', 1, str(exc)))
+            symbols = Symbols(native=True, system_no_target=profile.system_no_target, compati_rand=profile.compati_rand,
+                              engine_ordered=True)
+            symbols.macro_names = set()
+            for ordinal, src in sorted(enumerate(manifest), key=lambda pair: pair[1].path.upper() != 'CSV/_RENAME.CSV'):
+                if src.kind not in ('csv', 'erh'):
+                    continue
+                data = (root / src.path).read_bytes()
+                try:
+                    if src.kind == 'csv':
+                        symbols.table(src.path, data, strict=True, unbound_train_names=src.path.upper() == 'CSV/TRAIN.CSV')
+                    else:
+                        symbols.header(src.path, data, strict=True, source=ordinal)
+                except ValueError as exc:
+                    blocked.append((src.path, 1, str(exc)))
+    # PA-1 must see every declaration at once. A per-file Build fabricates
+    # missing required calls to other files, even when the targets are known.
+    # Analysis of this inventory never upgrades it to a linked Build.
+    if build is None:
+        groups = {}
+        for src in manifest:
+            if src.kind not in ('erb', 'story'):
+                continue
+            data = (root / src.path).read_bytes()
+            if sha256(data).hexdigest() != src.digest:
+                raise ValueError('WRITE_CONFLICT: ' + src.path)
+            try:
+                groups[src.path] = lower(data, author=src.kind == 'story', aliases=dict(profile.aliases), symbols=symbols,
+                                         source_path=src.path)
+            except (ValueError, RecursionError) as exc:
+                blocked.append((src.path, 1, str(exc)))
+                groups[src.path] = ()
+        diagnostics = analyze(Build(manifest, profile, groups, 0, symbols), DiagnosticReport())['diagnostics']
+    else:
+        groups = build.files
+        diagnostics = report['diagnostics']
+    problems = defaultdict(dict)
+    # The original ERB keeps the diagnostic and the ordered IF chain. This
+    # exemption belongs to full inventory only, never to editor validation.
+    from .trace_sources import source_root
+    historical = set()
+    if (build is not None and profile.baseline == 'phase-a-game-4981' and
+            Path(root).resolve() == source_root().resolve()):
+        historical = {s.path for s in manifest if s.kind == 'erb' and s.path.startswith('ERB/')
+                      and s.path.lower().endswith('.erb')}
+    for d in diagnostics:
+        if d['code'] == 'branch-shadowed' and d['path'] in historical:
+            continue
+        problems[d['path']].setdefault(d['line'], d['code'])
+    del diagnostics
+    from .binary_pack import _NATIVE_SITES, _NF_SITES, _TITLE_LOAD, _TITLE_CALL, _PHASE_SITES, _SHOP_MANAGE
+    from .compiler import SHARP_SOURCE, SHARP_DIGEST, SHARP_SITES, Op
+    from .compiler import (DENIED_SITES, K49_DENIED, K49_BOOK, K49_SOURCE, K49_DIGEST,
+                           K49_PARENT, K49_PARENT_SHA, TIER_OWNERS)
+    from .kojo_relink import SENDER, SENDER_SHA
+    from .batch import frozen_arms, tier_targets
+    frozen = frozen_arms(digests, events) if build is not None else {}
+    pins = defaultdict(list)
+    for name, (_, owner, path, digest, span) in _NATIVE_SITES.items():
+        if name in SHARP_SITES or name in DENIED_SITES:
+            continue  # Prove both released statements together from the bound unit below.
+        token = (_TITLE_CALL if name == _TITLE_LOAD else 'CALL Real_Time_Save' if name == _SHOP_MANAGE else name.replace('.', ' ').upper()
+                 if name in _PHASE_SITES else name.replace('-', '').upper())
+        if name in _PHASE_SITES and name.startswith('begin.aftertrain'):
+            token = 'BEGIN AFTERTRAIN'
+        if name == 'shop.save':
+            token = 'CALL Real_Time_Save(1001)'
+        if name in ('load-character', 'load-character.mob', 'load-live'):
+            token = {'load-character': 'LOADCHARA FILE', 'load-character.mob': 'LOADCHARA "TEMP_MOB"',
+                     'load-live': 'LOADDATA 选择的存档位'}[name]
+        pins[path].append((name, digest, ((owner, span),), token.encode('utf-8')))
+    for name, (_, path, digest, sites, text, _) in _NF_SITES.items():
+        pins[path].append((name, digest, sites, text.encode('utf-8')))
+    verified_sites = set()
+    inactive = build.inactive_paths | set(build.inert) if build is not None else set()
+    source_ranges, units, retained = {}, [], {}
+    pending = defaultdict(list)
+    for (name, start), entries in gaps.items():
+        pending[name].append((start, max(end for end, _, _ in entries)))
+    personal_prefix = (BASE / PERSONAL).as_posix() + '/'
+    for src in manifest:
+        if src.kind not in ('erb', 'story'):
+            continue
+        data = (root / src.path).read_bytes()
+        if sha256(data).hexdigest() != src.digest:
+            raise ValueError('WRITE_CONFLICT: ' + src.path)
+        # Union by physical source line, not by caller, label or identical text.
+        lines = data.splitlines(keepends=True)
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1]+len(line))
+        for r in original.get(src.path, ()):
+            first, last = int(r['first_line']), int(r['last_line'])
+            if not (1 <= first <= last <= len(lines) and starts[first-1] == int(r['source_byte_start'])
+                    and starts[last] == int(r['source_byte_end'])):
+                raise ValueError(f"W1 original interval drift: {r['function_id']}")
+            # Kind 7 keeps provenance even for dynamic candidates with no
+            # static callers. It is not an executable route or a missing gap.
+            source_ranges[src.path, first] = last, starts[first-1], starts[last]
+        # One grant covers all its pinned variants. Never admit a missing,
+        # inactive or unresolved sibling just because another site matched.
+        for name, digest, sites, token in pins.get(src.path, ()):
+            if src.digest != digest or src.path in inactive or any(
+                    a <= span.line <= b for _, span in sites for a, b in pending[src.path]):
+                continue
+            for owner, span in sites:
+                header = next((line.strip() for line in reversed(lines[:span.line-1])
+                               if line.lstrip().startswith(b'@')), b'')
+                if (header.partition(b'(')[0] != b'@' + owner.encode('ascii') or
+                        not starts[span.line-1] <= span.start < span.stop <= starts[span.line] or
+                        lines[span.line-1].strip() != token or data[span.start:span.stop] != token):
+                    raise ValueError('PACK_CAPABILITY: incompatible pinned instruction: ' + name)
+            verified_sites.add(name)
+        for begin, end in pending[src.path]:
+            if not 1 <= begin <= end <= len(lines):
+                raise ValueError(f'W1/D6 span drift: {src.path}:{begin}-{end}')
+            source_ranges[src.path, begin] = (end, starts[begin-1], starts[end])
+        group = groups.get(src.path, ())
+        issues = sorted(problems[src.path].items())
+        cursor = 0
+        for index, u in enumerate(group):
+            loc = src.path, u.header.line
+            if not src.path.startswith(personal_prefix):
+                scopes.setdefault(loc, ('public', PUBLIC_ACTOR))
+                public_actor_nos.setdefault(loc, PUBLIC_ACTOR)
+            end = group[index+1].header.line-1 if index+1 < len(group) else len(lines)
+            while cursor < len(issues) and issues[cursor][0] < u.header.line:
+                cursor += 1
+            cause = None
+            if any(begin <= end and last >= u.header.line for begin, last in pending[src.path]):
+                cause = 'unresolved source/event'
+            elif u.issues:
+                cause = f'{u.issues[0].code} at {u.issues[0].at.line}'
+            elif cursor < len(issues) and issues[cursor][0] <= end:
+                cause = 'PA-1: ' + issues[cursor][1]
+            elif src.path in meta['unnumbered']:
+                cause = 'unassigned author'
+            if cause:
+                blocked.append((*loc, cause))
+            elif (src.path == SHARP_SOURCE and src.digest == SHARP_DIGEST and src.path not in inactive
+                  and build is not None and u.source_name == 'CHAT_ACTION' and u.header.line == 19
+                  and not u.author and not u.params and not u.method and scopes[loc] == ('public', PUBLIC_ACTOR)
+                  and public_actor_nos[loc] == PUBLIC_ACTOR
+                  and tuple(o for o in u.ops if o.kind == 'callsharp-offline') ==
+                  tuple(Op('callsharp-offline', None, span) for span, _ in SHARP_SITES.values())):
+                verified_sites.update(SHARP_SITES)
+            units.append((src, u, cause))
+        # Keep inert literal output of failed or unreachable units. Never insert
+        # commands, expressions, labels, or a whole ERB file as a text record.
+        body = []
+        for n, line in enumerate(lines, 1):
+            try:
+                raw = line.rstrip(b'\r\n').decode('utf-8-sig').lstrip(' \t')
+            except UnicodeDecodeError:
+                blocked.append((src.path, n, 'encoding: text not recoverable as strict UTF-8'))
+                break
+            match = OUTPUT.match(raw)
+            if match and match[1].upper() in ('PRINT', 'PRINTL', 'PRINTW', 'DATA'):
+                text = raw[match.end():].encode('utf-8')
+                if text and b'\0' not in text and not text.startswith(b'\xef\xbb\xbf'):
+                    body.append((n, starts[n-1], starts[n], text))
+        if body:
+            retained[src.path] = body
+    frozen_targets, confirmed = {}, {}
+    if frozen:
+        for src, u, cause in units:
+            loc = src.path, u.header.line
+            if loc not in frozen or src.path in inactive:
+                continue
+            label, actor, author = frozen[loc]
+            if (cause == 'unresolved source/event' and u.source_name == label and not u.method and not u.author
+                    and owners.get(loc) == (actor, author) and loc in gaps and
+                    any(tag.startswith('D6:') and tier == 'Tier 2' for _, tag, tier in gaps[loc])):
+                confirmed[u.name] = loc
+    if build is not None:
+        identities = {(r['function_id'], r['source_path'], r['source_sha256'], int(r['first_line']), r['entry'])
+                      for r in ledger if r['coverage_kind'] == 'ORIGINAL_AUTHOR' and
+                      r['actor'] == '49' and r['author'] == K49_BOOK[1]}
+        book = (49, K49_BOOK[1], K49_BOOK)
+        k49 = ({('F074.001', K49_SOURCE, K49_DIGEST, 5, 'EVENT_49_1014'),
+                ('F007.022', K49_PARENT, K49_PARENT_SHA, 1952, 'M_KOJO_EVENT_K49_9')} <= identities
+               and all(scopes.get(loc) == book and loc[0] not in inactive and loc not in gaps
+                       for loc in ((K49_SOURCE, 5), (K49_PARENT, 1952))))
+        for src, u, cause in units:
+            if cause or src.path in inactive or u.method or u.author:
+                continue
+            if (k49 and src.path == K49_SOURCE and u.header.line == 5 and not u.params and
+                    tuple(o.at for o in u.ops if o.kind == 'capability-denied') == K49_DENIED):
+                verified_sites.update(n for n, (at, _) in DENIED_SITES.items() if at in K49_DENIED)
+            if ((src.path, src.digest) == (SENDER, SENDER_SHA)
+                    and scopes.get((src.path, u.header.line)) == ('public', PUBLIC_ACTOR)):
+                for op in u.ops:
+                    if TIER_OWNERS.get(op.at) != (u.source_name, u.header.line):
+                        continue
+                    expected = tier_targets(op, frozen)
+                    if expected is None or any(confirmed.get(k) != loc for k, loc in expected.items()):
+                        continue  # missing site evidence is a hard error at layout
+                    if op.kind in ('try-form-args', 'try-catch-form-args'):
+                        if op.routes is None or {n for n, s in op.routes if s == ('deny-tier2',)} != expected.keys():
+                            continue
+                    elif op.kind not in ('try-form', 'try-catch-form') or op.routes != ():
+                        continue
+                    frozen_targets[op.at] = tuple(sorted(expected.items()))
+                    if expected:
+                        verified_sites.add(f'denied.{op.at.line:04}')
+    if 'shop.save' in verified_sites:
+        # The host implements the qSave=0 path only. Reject a changed dependency,
+        # inactive definition or ambiguous helper, even with an unchanged shop.
+        from .compiler import SAVE_SOURCE, SAVE_DIGEST
+        info = {
+            SAVE_SOURCE: ('real_time_save', SAVE_DIGEST),
+            'ERB/ステータス表示関連/INFO.ERB': ('createsaveinfo', '2436e7874bd1e3c9887c156aba2225ec88be13e24c56378cf6aee1afc8127bf2'),
+            'ERB/日時天候管理.ERB': ('get_month', '1b188dcf42e1eba2a1d5042d5b93ae7198ab8fb49b7f05dc6e34a5271fbe328b'),
+            'ERB/MOVEMENTS/物件関連/COMMON2.ERB': ('get_home_map', '3d428efe2f6b073f9338e6605e9a3dadcba50be9496f768c3a81021c17814d43'),
+            'ERB/MOVEMENTS/物件関連/PLACE_拠点別分岐.ERB': ('get_mapname', '667c8ce6726944cc1909fc58ede3a14c43d344f768f4e9281c1abc5c8dc051c0'),
+            'ERB/DLC/GENSOKYO_MAP_FIX/幻想乡地图重修.ERB': ('gmf_getbit', 'e5622183b2f3ce178ae15cda190079863708a5c3c29bad7b68bf1ef5439c03cd'),
+            'ERB/魔改内容/TRANSLATION/CSV.ERB': ('name_tr', '8c237ea07dbc8aa82ebf787c0409288b79da1fdd214d1ed3f41ca5cbfce9ab7a'),
+        }
+        if (build is None or 'ERB/DIM.ERH' in inactive or digests.get('ERB/DIM.ERH') !=
+                'a172c88a9549e17383bda82737cd95e317bd4851a0c0c51af0141eab1c1de14e'
+                or any(path in inactive or digests.get(path) != digest or
+                       [src.path for src, u, _ in units if u.name == name] != [path]
+                       for path, (name, digest) in info.items())):
+            verified_sites.remove('shop.save')
+    if set(gaps) - source_ranges.keys():
+        raise ValueError('W1/D6: missing source for ' + str(next(iter(set(gaps)-source_ranges.keys()))))
+    winners = {}
+    if build is not None:
+        from .pack import _ordered_winners
+        winners = {key: (path, build.files[path][slot].header.line)
+                   for key, (path, slot) in _ordered_winners(build).items()}
+    shared_edges = _explicit_shared_edges(shared_rows, (
+        (scopes.get((src.path, unit.header.line)), unit) for src, unit, _ in units))
+    xml_pages, table_pages = _registered_pages(root, digests) if build is not None else ({}, {})
+    return FullInventory(
+        manifest=manifest, units=units, blocked=blocked, owners=owners, events=event_keys, frozen_targets=frozen_targets,
+        counter_arm=selected_counter,
+        gaps=gaps, source_ranges=source_ranges, retained=retained, linked=build is not None,
+        ordered_winners=winners, verified_sites=frozenset(verified_sites),
+        scene_order=tuple(build.engine_order or ()) if build is not None else (),
+        original_intervals=tuple(r for group in original.values() for r in group),
+        symbols=build.symbols if build else None, scopes=scopes,
+        public_actor_nos=public_actor_nos, shared_edges=shared_edges, xml_pages=xml_pages, table_pages=table_pages)
+
+
+def _registered_pages(root, digests):
+    """Read the fixed business resources at link time. PA_GAME contains only CSV tables."""
+    from .compiler import TR_INIT_DIGEST, TR_INIT_PATH, TR_MAPS
+    xml_pages = {}
+    if digests.get(TR_INIT_PATH) == TR_INIT_DIGEST:
+        for wire, (leaf, size, digest) in TR_MAPS.items():
+            asset = root / 'plugins' / leaf
+            if (asset.resolve() != root.resolve() / 'plugins' / leaf or not asset.is_file()
+                    or asset.stat().st_size != size or asset.stat().st_nlink != 1):
+                continue
+            data = asset.read_bytes()
+            if sha256(data).hexdigest() == digest:
+                xml_pages[wire] = data
+    if digests.get('ERB/BODY_INFO/BBAS_DATASET.ERB') == '39b398c8b653a8739b7ae655a5fc1a9dc40e93c03206b505ab8ff0acdec9ef01':
+        # Fixed import IDs only. Never follow a replacement link out of the game.
+        for row, filename, digest in (
+            (9, 'schema.xml', '2f82d14591663d07f6f97d5b7979bef1b9e9f808a2149b63c5372e2376eb1c6f'),
+            (10, 'bbas_dataset.xml', 'ace2082963f0afe382d7a04d473ae1f9b427db75acf6daeddaefb4d849390ede'),
+            (15, 'bbas_map_schema.xml', None), (16, 'bbas_map.xml', None)):
+            asset = root / 'plugins' / filename
+            if asset.resolve() != root.resolve() / 'plugins' / filename:
+                continue
+            if not asset.exists() and digest is None:
+                xml_pages[row] = ''  # Only IDs registered as absent may return empty.
+            elif digest and asset.is_file() and asset.stat().st_size <= 65536:
+                payload = asset.read_bytes()
+                if sha256(payload).hexdigest() == digest:
+                    xml_pages[row] = payload.decode('utf-8-sig').replace('\r', '')
+    # Only pre-registered distributions, read as bytes. Never open a disk
+    # database, load SQL from a package, or synthesize missing business rows.
+    table_pages = {}
+    import sqlite3
+    for module, leaf, digest, queries in (
+        ('card', 'qol_card.db', 'f1f8dfe84ae3d567c6e9b3f518170234e11e558d0ffe091b3164096ec71e9e2a',
+         ('SELECT * FROM _meta ORDER BY rowid', 'SELECT * FROM QOL_CARD_DB ORDER BY rowid',
+          'SELECT * FROM QOL_CARD_EFFECT_DB ORDER BY rowid')),
+        ('portrait', 'portrait_map.db', '8df844f5bb5021fb3b35c8dbb287402cce43499b9e49b1c9502d36055aa8205a',
+         ('SELECT * FROM PORTRAIT_MAP ORDER BY rowid',)),
+        ('img', 'img_index.db', 'cd6760c47fbd02b8a2009ca4aa9f4b34293210f1d032979c15a1fbcaed6b44bf',
+         ('SELECT * FROM _meta ORDER BY rowid', 'SELECT * FROM chara_img_priority ORDER BY rowid'))):
+        asset = root / 'plugins' / leaf
+        if (asset.resolve() != root.resolve() / 'plugins' / leaf or not asset.is_file()
+                or asset.stat().st_size > 262144):
+            continue
+        payload = asset.read_bytes()
+        if sha256(payload).hexdigest() != digest:
+            continue
+        db = sqlite3.connect(':memory:')
+        try:
+            db.deserialize(payload)
+            rows = [db.execute(q).fetchall() for q in queries]
+            table_pages[module] = json.dumps(rows, ensure_ascii=False, separators=(',', ':'))
+        finally:
+            db.close()
+    return xml_pages, table_pages
+
+
+def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_pair=False, checks=None):
     old, new, out = old.resolve(), new.resolve(), out.resolve()
     if any(out.is_relative_to(root) for root in (old, new, baseline.resolve())):
         raise ValueError('An isolated output directory is required')
@@ -1419,17 +2114,38 @@ def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_
         remaining = capacity - disk_size
         # The absolute limit below applies to the final serialized candidate.
         session.budget = remaining - min(6 * 1024 * 1024, remaining // 5)
-    build = session.build(old, Profile.native_rules(), native=True, method_source=tuple(method_source))
+    def report_result(result):
+        report.update(result)
+        report['optional_misses'] = sorted(session.optional_misses)
+        session.complete = result['complete']
+        (out / 'link.json').write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
+        print(json.dumps({k: v for k, v in report.items() if k != 'provenance'}, ensure_ascii=False))
+        return report
+
+    report = dict(baseline=receipt['pack_sha256'], provenance=session.provenance)
+    try:
+        build = session.build(old, Profile.native_rules(), native=True, method_source=tuple(method_source))
+    except ValueError as exc:
+        report['error'] = str(exc)
+        report_result(candidate_result(None, contract_ok=False, build_ok=False, diagnostics=session.diagnostics))
+        raise
     failures = Counter(issue.code for group in build.files.values() for u in group for issue in u.issues)
-    report = dict(compiler=build.compiler, ir=build.ir_version, selected=len(session.selected),
-                  link_errors=dict(failures), baseline=receipt['pack_sha256'], provenance=session.provenance)
-    (out / 'link.json').write_text(json.dumps(report, ensure_ascii=False), encoding='utf-8')
+    report.update(compiler=build.compiler, ir=build.ir_version, selected=len(session.selected), link_errors=dict(failures))
     (out / 'blockers.json').write_text(json.dumps(session.failures, ensure_ascii=False), encoding='utf-8')
     (out / 'dependencies.json').write_text(json.dumps({k:sorted(v) for k,v in session.unresolved.items()
         if v and k not in session.selected},ensure_ascii=False,sort_keys=True),encoding='utf-8')
     if failures:
-        first = [(u.name, e.at.line, e.code) for g in build.files.values() for u in g for e in u.issues if not e.via]
-        print('direct issues', first[:10])
+        for path, units in build.files.items():
+            for unit in units:
+                for issue in unit.issues:
+                    if issue.via:
+                        continue
+                    session.diagnostics.append(dict(code=issue.code, severity='error', stage='link',
+                        source=dict(path=session.provenance.get(path, path), first=issue.at.line,
+                                    last=issue.at.line, actor=None, author=None, event=unit.name),
+                        related=[], via=[[unit.name]], cause=issue.code,
+                        message=f'{issue.code}: {issue.detail}' if issue.detail else issue.code, hint='检查原始调用点'))
+        report_result(candidate_result(None, contract_ok=False, build_ok=False, diagnostics=session.diagnostics))
         raise ValueError(f'Candidate not closed: {failures.most_common(8)}')
     core = ext22.previous(build, session.extension_header) if session.baseline else build
     before_messages = kojo_finish.previous_layout(core) if session.message_services else core
@@ -1496,19 +2212,6 @@ def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_
         if any(who not in bound['kojo_active_info'] or paint not in bound['set_kojo_color']
                for who, paint in session.color_pairs):
             raise ValueError('Unbound color handler or selector')
-    data = _pack(kojo_compact.compact(build, session.provenance))
-    parts = {}
-    if kojo_pair:
-        data, parts = kojo_parts.split(data)
-    else:
-        if data.count(b'"header":') > 100000:
-            # Count the actual unit headers separately from origin and placeholder records.
-            if len(re.findall(rb'\{"source":\d+,"name":"[^"\n]+","header":', data)) > 100000:
-                raise ValueError('Native unit limit')
-        if len(data) > LIMIT:
-            raise ValueError('Native package limit')
-    evidence = PackReceipt(input_id(build.manifest), build.profile.variants, build.compiler,
-                           build.ir_version, sha256(data).hexdigest())
     details = []
     for r in session.inventory['new']:
         if r['status'] == 'same':
@@ -1525,23 +2228,59 @@ def run(old, new, inventory, baseline, method_source, out, retain=None, *, kojo_
                             reason=('' if key in chains else 'route-not-proven') if accepted else
                             ('slot-source-blocked' if key is None else session.reasons.get(key, 'not-selected')),
                             runtime=runtime))
+    base = None if retain is None else sum(r['kind'] == 'event' and r['output'] == 'True'
+        and r['status'] in ('added', 'changed') for r in session.retained_rows)
+    result = candidate_result(details, contract_ok=True, build_ok=True, diagnostics=session.diagnostics,
+                              base=base, checks=checks)
+    write_csv(out / 'coverage.csv', details)
+    if not result['publishable']:
+        result.update(build_ok=False, phase_a_passed=False, complete=False)
+        return report_result(result)
+    try:
+        _, pending, _ = _full_gate()
+        conflicts = [(path, unit.header.line) for path, group in build.files.items() for unit in group
+                     if (path, unit.header.line) in pending]
+        report['non_executable_intervals'] = len(pending)
+        if conflicts:
+            report['blocked_intersections'] = conflicts
+            result.update(build_ok=False, publishable=False, phase_a_passed=False, complete=False)
+            return report_result(result)
+        data = _pack(build)
+    except (ValueError, OSError) as exc:
+        report['error'] = str(exc)
+        result.update(build_ok=False, publishable=False, phase_a_passed=False, complete=False)
+        report_result(result)
+        raise
+    result['bytes'] = len(data)
+    evidence = PackReceipt(input_id(build.manifest), build.profile.variants, build.compiler,
+                           build.ir_version, sha256(data).hexdigest())
     if session.character_tables:
         kojo_characters.tables(old, new, out / 'tables')
-    write_csv(out / 'coverage.csv', details)
-    for name, payload in parts.items():
-        _publish(out / name, payload)
-    _publish(out / 'native.json', data)
+    _publish(out / 'native.etw', data)
     _publish(out / 'receipt.json', json.dumps(asdict(evidence), sort_keys=True).encode('utf-8'))
-    print(json.dumps(dict(bytes=len(data) + sum(map(len, parts.values())), selected=len(session.selected),
-                          events=Counter(d['status'] for d in details if d['chain'] and d['output'] and d['kind'] == 'event'),
-                          routed=sum(d['routed'] for d in details), chain=sum(d['chain'] for d in details)), ensure_ascii=False))
+    return report_result(result)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--inspect', type=Path, help='Read historical coverage and skips without building')
+    for arg in ('old', 'new', 'inventory', 'baseline', 'out'):
+        parser.add_argument('--' + arg, type=Path)
+    parser.add_argument('--kojo-pair', action='store_true', help='Private ordered two-part candidate only')
+    parser.add_argument('--retain', type=Path, help='Previous candidate directory on the same base')
+    parser.add_argument('--method-source', action='append')
+    args = vars(parser.parse_args(argv))
+    directory = args.pop('inspect')
+    if directory is not None:
+        if any(args.values()):
+            parser.error('--inspect cannot be combined with a build')
+        print(json.dumps(inspect_candidate(directory), ensure_ascii=False))
+        return 0
+    for key in ('old', 'new', 'inventory', 'baseline', 'out', 'method_source'):
+        if not args[key]:
+            parser.error('required: --' + key.replace('_', '-'))
+    return 0 if run(**args)['publishable'] else 2
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ('old', 'new', 'inventory', 'baseline', 'out'):
-        parser.add_argument('--' + arg, type=Path, required=True)
-    parser.add_argument('--kojo-pair', action='store_true', help='Private ordered two-part candidate only')
-    parser.add_argument('--retain', type=Path, help='Previous candidate directory on the same base')
-    parser.add_argument('--method-source', required=True, action='append')
-    run(**vars(parser.parse_args()))
+    raise SystemExit(main())

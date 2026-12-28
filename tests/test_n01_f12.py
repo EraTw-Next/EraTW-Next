@@ -1,30 +1,46 @@
-"""Ordered native text fields, string operands and their public wire contract."""
+"""Ordered text proofs and the v1 linker boundary for native text operations."""
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
+from tests.n01_linked import linked_public_package, public_inventory
 from tests.n01_proof import declared_line
 from tests.test_n01_f09_arrays import build, unit
 from tools.n01.batch import Profile
-from tools.n01.pack import _pack
+from tools.n01.binary_pack import full_layout
+from tools.n01.pack import _rule_proof
 from tools.n01.terms import ConditionalText, CsvText, Format, Index, Literal, Slot
 
 
 class OrderedForms(unittest.TestCase):
-    def compile(self, body, more='', header=''):
+    def compile(self, body, more='', header='', *, blocked=None):
         files = {'a.erb': '@SYSTEM_TITLE\n' + body + '\nRETURN\n' + more}
         if header:
             files['a.erh'] = header
         result = build(files)
         self.assertFalse([(u.name, e.code, e.at.line) for u in result.files['a.erb'] for e in u.issues])
         result.draft('a.erb')
-        return unit(result), json.loads(_pack(result))['units']
+        # The editable tree retains destinations and padding. The binary
+        # linker resolves those fields and verifies each live host grant.
+        with TemporaryDirectory() as root:
+            raw = files['a.erb'].encode()
+            libraries = {'a.erh': header.encode()} if header else None
+            if blocked is None:
+                linked_public_package(Path(root), raw, libraries=libraries)
+            else:
+                inv = public_inventory(Path(root), raw, libraries=libraries)
+                _, counts, _ = full_layout(inv, {'op': {}})
+                self.assertFalse(counts['titleBound'])
+                self.assertEqual(inv.blocked, [('ERB/Dispatch.ERB', 1, blocked)])
+        return unit(result), _rule_proof(result)['units']
 
     def test_native_parts(self):
-        root, wire = self.compile('PRINTFORMW %gamebase_year% {COUNT%10,1}\\%\n'
+        root, proof = self.compile('PRINTFORMW %gamebase_year% {COUNT%10,1}\\%\n'
                                   'PRINTFORMLC %callname:LOCAL + LOCALS,15,lEfT%{ABS(LOCAL),2,RIGHT}\n'
                                   'PRINTFORML %"." * (LOCAL / 10 % 3 + 1), 5, LEFT% {1,LOG10(LOCAL)+1}')
         self.assertEqual([o.kind for o in root.ops[:4]], ['format', 'newline', 'wait', 'format-lc'])
-        first, _, _, columns, row = [o['value'] for o in wire[0]['ops'][:5]]
+        first, _, _, columns, row = [o['value'] for o in proof[0]['ops'][:5]]
         self.assertEqual(first['fragments'][0]['bank'], 'GAMEBASE_YEAR')
         self.assertEqual(first['fragments'][2]['value']['op'], '%')
         self.assertEqual(first['fragments'][-1], '%')
@@ -39,7 +55,8 @@ class OrderedForms(unittest.TestCase):
                                'PRINTFORML %childtext:LOCAL% %EXNAME:(LOCAL:2)%{EX:ARG:(LOCAL:2)}\n'
                                'PRINTFORM %ChildNames:44:LOCAL,15,LEFT% \\@ LOCAL ? 女 # 男 \\@\n'
                                'PRINTFORM %\\@ ARG ? # %UNICODE(0x3000)% \\@%',
-                               header='#DIM CONST Capacity = 2\n#DIMS CHARADATA SAVEDATA ChildNames,11\n')
+                               header='#DIM CONST Capacity = 2\n#DIMS CHARADATA SAVEDATA ChildNames,11\n',
+                               blocked='CAPABILITY_DENIED: read ChildNames')
         self.assertEqual(root.private[0].size, 21)
         self.assertEqual(root.ops[0].value.fragments[0].bank, 'ChildText')
         self.assertEqual(root.ops[0].value.fragments[2].indices, (Index(Slot('LOCAL', (2,))),))
@@ -50,15 +67,15 @@ class OrderedForms(unittest.TestCase):
         self.assertEqual(root.ops[3].value.fragments[0].no, Format((Literal('　'),)))
 
     def test_method_values(self):
-        _, wire = self.compile('PRINTFORM %TOSTR(Score("Key",LOCAL)),2% %Caption(LOCAL),16,LEFT%\n'
+        _, proof = self.compile('PRINTFORM %TOSTR(Score("Key",LOCAL)),2% %Caption(LOCAL),16,LEFT%\n'
                                'PRINTFORM %Icons:Score("More",ARG)%',
                                '@Score(ARGS,ARG)\n#FUNCTION\nRETURNF ARG\n'
                                '@Caption(ARG:0,ARG:1=0)\n#FUNCTIONS\nRETURNF TOSTR(ARG)\n',
                                '{\n#DIMS CONST Icons,2 = "?",\n@"%UNICODE(0x2660)%"\n}\n')
-        row = wire[0]['ops'][0]['value']['fragments']
+        row = proof[0]['ops'][0]['value']['fragments']
         self.assertEqual(row[0]['value']['args'][0]['target'], 1)
         self.assertEqual((row[2]['value']['target'], row[2]['value']['args'][1]), (2, 0))
-        self.assertEqual(json.dumps(wire[0]).count('"target": 1'), 2)
+        self.assertEqual(json.dumps(proof[0]).count('"target": 1'), 2)
 
     def test_buttons(self):
         for raw, expected in [('4', 4), ('"444"', Literal('444'))]:
@@ -72,11 +89,12 @@ class OrderedForms(unittest.TestCase):
                 self.assertEqual(field.value.indices[0].value.op, '%')
 
     def test_calls(self):
-        _, wire = self.compile('CALL TakeText(@"%LabelFor(LOCAL)%[{LOCAL,3}]", LOCAL)\n'
+        _, proof = self.compile('CALL TakeText(@"%LabelFor(LOCAL)%[{LOCAL,3}]", LOCAL)\n'
                                'CALL TakeText(@"┃%@"{Z:1}",7%/ms┃", Y:3+4)\n'
                                'TRYCALL OptionalText(@"%CALLNAME:ARG%{CFLAG:ARG:1,3,RIGHT}",20)',
-                               '@TakeText(ARGS,ARG)\nRETURN\n@LabelFor(ARG)\n#FUNCTIONS\nRETURNF TOSTR(ARG)\n')
-        one, two, missing = [o['value'] for o in wire[0]['ops'][:3]]
+                               '@TakeText(ARGS,ARG)\nRETURN\n@LabelFor(ARG)\n#FUNCTIONS\nRETURNF TOSTR(ARG)\n',
+                               blocked='SPEC_CONFLICT: missing static target optionaltext')
+        one, two, missing = [o['value'] for o in proof[0]['ops'][:3]]
         self.assertEqual(one['args'][0]['fragments'][0]['target'], 2)
         self.assertEqual(two['args'][0]['fragments'][1]['width'], 7)
         self.assertIsNone(missing['target'])
@@ -84,7 +102,7 @@ class OrderedForms(unittest.TestCase):
         self.assertEqual(missing['args'][1], 20)
 
     def test_text_consumers(self):
-        root, wire = self.compile('LOCALS = [%LOCALS,3,RIGHT%] - %CALLNAME:ARG,15,LEFT%\n'
+        root, proof = self.compile('LOCALS = [%LOCALS,3,RIGHT%] - %CALLNAME:ARG,15,LEFT%\n'
                                   'LOCALS \'= @"[{LOCAL,3}] %ITEMNAME:(LOCAL),16,LEFT%"\n'
                                   'LOCALS += @"{DAY,3,RIGHT}日"\n'
                                   'HTML_PRINT @"<b>[%RESULTS:0,30,RIGHT%]</b>"\n'
@@ -93,7 +111,7 @@ class OrderedForms(unittest.TestCase):
                                   '@Heading(ARG)\n#FUNCTIONS\nRETURNF @"<b>" + @"[{ARG,ARG:1}]" + "</b>"\n')
         self.assertEqual([o.kind for o in root.ops[:4]], ['text-store', 'string-store', 'append-text', 'html-print'])
         self.assertEqual(root.ops[4].value.fragments[0].value, Literal('%CALLNAME:MASTER% 不作插值'))
-        self.assertIn('PaddedInteger', json.dumps(wire[1]))
+        self.assertIn('PaddedInteger', json.dumps(proof[1]))
 
     def test_csv(self):
         for column, expected in [('LOCAL', Slot('LOCAL', (0,))), ('3', 3)]:

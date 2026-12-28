@@ -525,7 +525,7 @@ namespace MinorShift.Emuera.GameProc
             string bank = Id(x.GetProperty("bank"));
             Require(nativeBuiltins.Contains("GETNUM") && bank is "TALENT" or "ABL" or "EXP" or "PALAM" or "MARK"
                     or "BASE" or "EQUIP" or "TEQUIP" or "FLAG" or "TFLAG" or "CFLAG" or "TCVAR" or "SOURCE"
-                    or "EX" or "STAIN" or "CSTR" or "ITEM", "getnum table");
+                    or "EX" or "STAIN" or "CSTR" or "ITEM" or "DAY" or "JUEL", "getnum table");
             // GETNUM inspects only the table identity. No character or array element is read.
             var token = GlobalStatic.IdentifierDictionary.GetVariableToken(bank, null, false);
             var key = Operand(x.GetProperty("key"));

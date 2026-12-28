@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import ntpath
@@ -13,7 +13,9 @@ from tempfile import TemporaryDirectory
 from .batch import Profile
 from .compiler import lower
 from .launch import _decode, _local, _read
-from .pack import _encode, compile_pack
+from .binary_verify import verify_package
+from .pack import _encode, _pack, _require_valid, _rule_proof
+from tools.authoring.validation import inspect_tree
 from .symbols import Symbols
 from .variants import method_path_key
 
@@ -476,20 +478,24 @@ def compile_rules(source: Path, base: bytes, packages: list[Path],
     """Compose explicit rules against a launch-checked native pack, never the live tree."""
     try:
         selected = [] if counter_filter and not packages else list(_packages(packages))
-        packet = _decode(base)
-        records, edits, script, functions, extra, fixes = _compose(packet, selected, counter_filter)
+        verify_package(base)
         profile = Profile.native_rules()
-        if 'engineOrder' in packet:
-            mode = 'emuera-sorted-v1' if packet['engineOrder']['sorted'] else 'emuera-enumerated-v1'
-            profile = replace(profile, load_order=mode)
+        original, report = inspect_tree(_local(source), profile=profile, method_source=method_source)
+        _require_valid(report)
+        if _pack(original) != base:
+            raise ValueError('PACK_DIGEST: rule base does not match the selected source')
+        packet = _rule_proof(original)
+        records, edits, script, functions, extra, fixes = _compose(packet, selected, counter_filter)
         with TemporaryDirectory() as folder:
             root = Path(folder)
             changes = _stage(_local(source), root, packet, edits, script, fixes)
             _relocate(packet, changes)
             proof = _fingerprint(packet)
             del packet
-            merged = compile_pack(root, profile=profile, method_source=method_source)
-        _verify(_decode(merged), proof, edits, functions, extra)
+            build, report = inspect_tree(root, profile=profile, method_source=method_source)
+            _require_valid(report)
+            _verify(_rule_proof(build), proof, edits, functions, extra)
+            merged = _pack(build)
         return merged, records
     except (OSError, KeyError, IndexError, TypeError, AttributeError, RecursionError) as exc:
         raise ValueError('Invalid native rule input or baseline') from exc

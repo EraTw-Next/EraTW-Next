@@ -1,9 +1,8 @@
 """F05: ordered CALL binds an exact canonical unit and never a near name."""
-import json
 import unittest
 
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _pack, _rule_proof
 
 
 class OrderedCallTargetTests(unittest.TestCase):
@@ -20,9 +19,12 @@ class OrderedCallTargetTests(unittest.TestCase):
                 entry = unit(result)
                 self.assertFalse(entry.issues, entry.issues)
                 self.assertIsInstance(result.draft('a.erb'), str)
-                op = json.loads(_pack(result))['units'][0]['ops'][0]
+                op = _rule_proof(result)['units'][0]['ops'][0]
                 self.assertEqual(op['kind'], 'call')
                 self.assertEqual(op['value']['target'], target)
+                if target is not None:
+                    with self.assertRaisesRegex(ValueError, 'explicit duplicate/placeholder routing required'):
+                        _pack(result)
                 if target is None:
                     self.assertEqual(op['value']['name'], 'fetchrow')
                     self.assertEqual(op['exact_target'].casefold(), 'fetchrow')

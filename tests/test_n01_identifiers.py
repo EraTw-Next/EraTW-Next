@@ -94,6 +94,22 @@ class IdentifierTests(unittest.TestCase):
         with self.assertRaises(Unsupported):
             expression('1p1', symbols)
 
+    def test_game_decimal_power_is_an_exact_integer_token(self):
+        from dataclasses import replace
+        from tools.n01.terms import Expr, Literal, Unsupported, expression
+
+        symbols = Symbols(native=True, engine_ordered=True, game=True, macro_names=set())
+        self.assertEqual(expression('53E4 - 19e2', symbols), Expr('-', (530000, 1900)))
+        self.assertEqual(expression('9e15', symbols), 9_000_000_000_000_000)
+        self.assertEqual(expression('"1e3"', symbols, actual=True), Literal('1e3'))
+        for bad in ('1.2e3', '1e-3', '1e3.0', '1e3word', '1E16', '9007199254740993e0', '7e100000'):
+            with self.subTest(bad=bad), self.assertRaises(Unsupported):
+                expression(bad, symbols)
+        for change in (dict(author_source=True), dict(game=False), dict(engine_ordered=False),
+                       dict(headers_known=False), dict(macro_names={'1E3'}), dict(macro_names=None)):
+            with self.subTest(change=change), self.assertRaises(Unsupported):
+                expression('1e3', replace(symbols, **change))
+
     def test_exact_csv_keys(self):
         symbols = Symbols(native=True)
         raw = '1,雾（晨）\n2,潮・岸\n3,潮·岸\n4,风+雪\n5,潮・岸\n6,\n7,海　风'.encode()

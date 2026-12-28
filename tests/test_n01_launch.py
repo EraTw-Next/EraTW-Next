@@ -9,8 +9,375 @@ import sys
 import tempfile
 import unittest
 
+from tools.n01.trace_sources import source_root
 from tools.n01 import launch
 from tools.run_player import ROOT, host_command
+
+
+_NATIVE_SITES = ('current-redraw', 'get-millisecond', 'stop-sound')
+
+
+def test_native_permit_source_bytes():
+    """Original byte offsets and digests are a separate input-dependent check."""
+    from tools.n01.binary_pack import native_policy
+
+    original = source_root()
+    _, sites = native_policy(_NATIVE_SITES)
+    assert len(sites) == len(_NATIVE_SITES)
+    for site in sites:
+        data = (original / site.path).read_bytes()
+        (span, name, payload), = site.items
+        assert sha256(data).hexdigest() == site.digest and payload == (0, None)
+        assert data[span.start:span.stop] == name.replace('-', '').upper().encode('ascii')
+        assert data[:span.start].count(b'\n') + 1 == span.line
+
+
+def _winter_fixture(tmp_path):
+    from tools.n01.batch import Profile, Session as Compiler
+
+    game, source, draft, bundle = (tmp_path / name for name in ('game', 'source', 'draft', 'bundle'))
+    for folder in (game, source, draft):
+        (folder / 'CSV').mkdir(parents=True)
+        (folder / 'CSV/GAMEBASE.CSV').write_bytes(b'Code,1234\n')
+    entry = source / 'winter.erb'
+    entry.write_bytes(b'@SYSTEM_TITLE\nPRINTBUTTON @"snow", 73\nINPUT\nRETURN 17\n@Frost\nRETURN 29\n')
+    profile = Profile.native_rules()
+    build = Compiler().build(source, profile)
+    return game, draft, bundle, entry, profile, build
+
+
+def test_compat_site_dispatch(tmp_path):
+    """This import requires the frozen D1 routing table and its original numeric IDs."""
+    from tools.n01.binary_pack import encode_programs, grant_digest, native_policy, runtime_tables
+    from tools.n01.binary_verify import verify_package
+    from tools.n01.kojo_core import lower_unit
+
+    _, _, _, entry, _, build = _winter_fixture(tmp_path)
+    # Separate positive authority probe; never replace the two selector inputs.
+    grants, sites = native_policy((*_NATIVE_SITES,
+                                   'CFLAG', 'FLAG', 'MASTER', 'RESULT', 'TALENT', 'TARGET', 'TFLAG', 'kojo.com-result',
+                                   'CALLNAME', 'CSTR', 'ABL', 'TSTR', 'GLOBAL', 'host.clear_memory', 'style.default'))
+    assert [(b.name, b.mode, b.parameters, b.result, b.permission) for b in grants if b.access == 'effect'] == [
+        ('host.clear_memory', 4, (), 0, 4), ('style.default', 6, (), 0, 4)]
+    write, = (b for b in grants if b.mode == 3)
+    assert (write.name, write.parameters, write.result, write.permission) == ('kojo.com-result', (1,), 0, 2)
+    grants, sites = native_policy([b.name for b in grants] + ['host.random', 'host.once', 'host.firsttime',
+                                                             'host.stop_bgm', 'host.sound_volume', 'PLAYER', 'EXP',
+                                                             'MASTERNAME', 'MAXBASE', 'SELECTCOM', 'TIME', 'TOSTR',
+                                                             'GETBIT', 'foreground', 'font-style', 'clear-lines'])
+    assert {b.name for b in grants if b.mode == 1 and b.permission == 4} == {'GETBIT', 'TOSTR'}
+    assert {b.name: (b.mode, b.parameters, b.result) for b in grants if b.mode in (4, 7) and b.result} == {
+        'host.random': (7, (1,), 1), 'host.firsttime': (4, (2, 1, 1), 1), 'host.once': (4, (2, 1, 1), 1)}
+    grants, sites = native_policy([b.name for b in grants] + ['write.CFLAG', 'write.STR', 'host.stop_sound',
+        'host.regex', 'host.regex_photo', 'host.regex_results', 'host.wait_options', 'reset-foreground',
+        'GETDISPLAYLINE', 'GETSTYLE', 'GETCOLOR', 'SPLIT_ITEM', 'TOLOWER', 'separator-line', 'host.play_sound',
+        'CHILDNAME', 'CHECK_PHOTO', 'Activity_Duration', 'MAIN_MAP'])
+    assert {(b.name, b.scope, b.permission) for b in grants if b.name.startswith('write.')} == {
+        ('write.CFLAG', 2, 2), ('write.STR', 4, 2)}
+    with unittest.TestCase().assertRaisesRegex(ValueError, 'PACK_CAPABILITY'):
+        native_policy(['write.CHARANUM'])
+    assert tuple(s.items[0][1] for s in sites) == _NATIVE_SITES
+    title, = (u for group in build.files.values() for u in group if u.name.casefold() == 'system_title')
+    program = lower_unit(title)
+    provenance = {program.block: {op.at: [(entry.name, sha256(entry.read_bytes()).hexdigest(), op.at)]
+                                  for op in title.ops}}
+    services = encode_programs([program], provenance, grants=grants, compat=sites, tables=runtime_tables(build))
+    identity = verify_package(services, tables=runtime_tables(build), native=True)
+    service_pack = tmp_path / 'services.etw'
+    service_pack.write_bytes(services)
+    result = _run_choice(tmp_path, '--sites', service_pack, identity['hostAbiAndTablesSha256'],
+                         grant_digest(grants).hex())
+    assert result.stdout.splitlines().count('SITES ' + identity['packageSha256']) == 1, result.stdout
+
+
+def test_same_candidate(tmp_path):
+    """Exercise both real selectors and the native decoder/VM, without the D1-only service fixture."""
+    from tools.n01.pack import compile_pack
+    from tools.n01.binary_pack import encode_programs, native_policy, runtime_tables
+    from tools.n01.binary_verify import verify_package
+    from tools.run_mounted_trial import register_candidate, mounted_session
+    from tools.run_player import player_session
+
+    game, draft, bundle, entry, profile, build = _winter_fixture(tmp_path)
+    (draft / 'winter.story').write_text(build.draft(entry.name), encoding='utf-8')
+    routes = ((('kojo', 42, 'east', 'scene', 'snow', ''), 'SYSTEM_TITLE'),
+              (('kojo', 42, 'west', 'scene', 'snow', ''), 'Frost'))
+    raw = compile_pack(draft, drafts=True, profile=profile, routes=routes)
+    assert raw[:8] == b'ETWKJ001' and raw == compile_pack(draft, drafts=True, profile=profile, routes=routes)
+    pack = tmp_path / 'native.etw'
+    pack.write_bytes(raw)
+    # Compile a closed ERB separately: the selector inputs above stay identical.
+    # CLEARMEMORY writes RESULT; sample that register on both sides of the call.
+    from tools.n01.compiler import lower_core
+    from tools.n01.symbols import Symbols
+    effects_source = b'''@SYSTEM_TITLE
+RETURN RESULT:0 + (((0 && WRAP(9)) || (1 || WRAP(8))) ? WRAP(4) # WRAP(7)) + RESULT:0
+@WRAP(ARG)
+#FUNCTION
+RETURNF TOUCH(ARG) + ARG
+@TOUCH(ARG)
+#FUNCTION
+CLEARMEMORY
+RETURNF ARG + RAND:11
+'''
+    effects_grants, _ = native_policy(('RESULT', 'host.clear_memory', 'host.random'))
+    programs = lower_core(effects_source, author=False, aliases={}, bindings=effects_grants,
+                          symbols=Symbols(native=True, compati_rand=False, macro_names=set(),
+                                          methods=frozenset({'wrap', 'touch'})))
+    digest = sha256(effects_source).hexdigest()
+    origins = {p.block: {at: [('effects.erb', digest, at)] for n in p.nodes for at in n.sources}
+               for p in programs}
+    effects = encode_programs(programs, origins, grants=effects_grants, tables=runtime_tables(build))
+    assert effects[:8] == b'ETWKJ001'
+    effect_identity = verify_package(effects, tables=runtime_tables(build), native=True)
+    effect_pack = tmp_path / 'effects.etw'
+    effect_pack.write_bytes(effects)
+    dispatch_source = b"""@SYSTEM_TITLE
+TRYCCALLSTR RESULTS
+LOCAL = 7
+CATCH
+LOCAL = 8
+ENDCATCH
+RETURN LOCAL
+@PUBLIC_PROC
+TINPUTNF 20,2
+RETURN 1
+"""
+    from tests.n01_linked import linked_public_package
+    blob, dispatch_id, scheduler = linked_public_package(tmp_path / 'dispatch', dispatch_source)
+    assert {'dispatch.try', 'RESULTS', 'host.wait_no_focus'} <= {b.name for b in scheduler}
+    dispatch_pack = tmp_path / 'dispatch.etw'
+    dispatch_pack.write_bytes(blob)
+    stamp = register_candidate(bundle, game, pack)
+    assert stamp['pack_sha256'] == sha256(raw).hexdigest()
+    with (player_session(game, pack, tmp_path / 'dev') as dev,
+          mounted_session(bundle, stamp, tmp_path / 'mounted/n01-saves') as mounted):
+        dev.verify()
+        mounted.verify()
+        assert dev.vault != mounted.vault and dev.vault.name == mounted.vault.name
+        assert dev.env['ERATW_N01_IDENTITY'] == mounted.env['ERATW_N01_IDENTITY']
+        paths = [Path(s.env['ERATW_N01_PACK']) for s in (dev, mounted)]
+        assert paths == [pack, bundle / 'mount/n01/native.etw']
+        assert all(not list(p.parent.glob('native*.json')) for p in paths)
+        abi = launch._receipt(dev.env['ERATW_N01_IDENTITY'])['hostAbiAndTablesSha256']
+        result = _run_choice(tmp_path, abi, stamp['pack_sha256'], effect_pack, effect_identity['hostAbiAndTablesSha256'],
+                             dispatch_pack, dispatch_id['hostAbiAndTablesSha256'], *paths)
+        assert result.stdout.splitlines().count('EFFECTS ' + effect_identity['packageSha256']) == 1, result.stdout
+        assert result.stdout.splitlines().count('CHOICE ' + stamp['pack_sha256']) == 2, result.stdout
+        samples = [json.loads(line[4:]) for line in result.stdout.splitlines() if line.startswith('HOT ')]
+        assert len(samples) == len(paths), result.stdout
+        for row in samples:
+            assert row['status'] == 'PASS' and row['complete'] and not row['dropped'], json.dumps(row)
+            assert row['constant_hits'] == row['constant_requests'] == 2 and row['constant_regex_constructions'] == 0
+            assert row['route_hits'] == row['route_preparations'] == row['route_reused'] == len(routes)
+            assert row['route_bytes'] == 0
+            assert row['dynamic_changes'] > 0 and row['route_misses'] > 0 and row['steady_misses'] == 0
+            assert row['probePoints'] and row['unexpectedStacks'] == [] and row['unclassifiedRouteStacks'] == []
+            for name in ('temp_dictionary', 'temp_array', 'concat_key'):
+                assert row[f'route_{name}_allocations'] == row[f'route_{name}_bytes'] == 0
+
+
+def _run_choice(tmp_path, *args):
+    from xml.sax.saxutils import quoteattr
+
+    core = ROOT / 'packages/kojo-core'
+    host = ROOT / 'integrations/gemuera/KojoHost'
+    files = [host / f'{name}.cs' for name in ('PackageReader', 'BlockLease', 'PackageIndex', 'PackageSession')]
+    files += [host / f'{name}.cs' for name in ('KojoSession', 'RouteDispatch', 'WaitClock', 'WaitCapture', 'RouteCounters', 'PatternCache')]
+    files.append(host.parent / 'N01Compat/CompatDispatch.cs')
+    files += [core / f'{name}.cs' for name in ('Contracts', 'Nodes', 'Verifier', 'Execution', 'Frames')]
+    links = ''.join(f'<Compile Include={quoteattr(str(path))}/>' for path in files)
+    project = tmp_path / 'Choice.csproj'
+    project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+      <OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><UseAppHost>false</UseAppHost>
+      <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><NuGetAudit>false</NuGetAudit>
+      <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources></PropertyGroup>
+      <ItemGroup>{links}</ItemGroup></Project>''', encoding='utf-8')
+    (tmp_path / 'Program.cs').write_text(r'''
+using EraTW.Next.GEmuera;
+using EraTW.Next.KojoCore;
+// Observe the real dispatch boundary, not a simulated console or save slot.
+if (args[0] == "--sites")
+using (var reader = PackageReader.Import(args[1], args[2], CompatDispatch.Authorize,
+    approveItem: CompatDispatch.Policy(CompatDispatch.NativeSites())))
+using (var package = reader.OpenSession())
+{
+    if (Convert.ToHexString(CompatDispatch.GrantDigest(package)).ToLowerInvariant() != args[3])
+        throw new Exception("host grant mismatch");
+    var calls = new List<ushort>();
+    KojoSession? owner = null;
+    var dispatch = CompatDispatch.BindNative(package, permit => () => {
+        if (owner!.OwnedWait != null || !owner.Stack(0, false, false, true).ForeignContinuation)
+            throw new Exception("missing compat lease");
+        calls.Add(permit.Operation);
+    });
+    owner = new KojoSession(3, package.Enter(package.Title, out _), new RouteDispatch(package),
+        dispatch, new Ports(), [], () => 3);
+    var held = owner.Start(new(package.Title.Domain, package.Title.ActorNo, package.Title.Author,
+        package.Title.EventClass, package.Title.EventKey, package.Title.Variant));
+    if (held.State != 1) throw new Exception("parent not waiting");
+    foreach (var pin in CompatDispatch.NativeSites().Where(p => p.Site.Binding ==
+        package.Grants.Single(b => b.Mode == 5 && package.Name(b) == p.Site.Route.EventKey).Id))
+    {
+        var result = owner.RunNativeSite(pin.Site);
+        if (result.State != 2 || owner.OwnedWait?.Key != held.Key) throw new Exception("parent changed");
+    }
+    if (!calls.SequenceEqual(new ushort[] { 36, 89, 179 })) throw new Exception("wrong dispatch");
+    Console.WriteLine("SITES " + reader.Identity.PackageSha256);
+    return;
+}
+using (var reader = PackageReader.Import(args[2], args[3], CompatDispatch.Authorize))
+using (var package = reader.OpenSession())
+{
+    var graph = package.Enter(package.Title, out var entry);
+    var calls = graph.Nodes.Values.OfType<Call>().ToArray();
+    if (calls.Length != 5 || calls.Any(c => c.Destination == 0 || graph.Nodes[c.Target].Entry?.Flags != 1) ||
+        graph.Nodes.Values.OfType<Return>().Count(r => r.Kind == 3) != 2)
+        throw new Exception("impure calls or RETURNF not preserved");
+    var probe = new EffectPorts(package.Grants.ToDictionary(b => b.Id, b => package.Name(b)));
+    var step = new Execution(graph, probe, probe).Advance(4, entry);
+    // 10 + ((4 + 3) + 4) + 20, with exactly one write and one draw.
+    if (step.State != 2 || step.Result != Value.I64(41) ||
+        !probe.Trace.SequenceEqual(new[] { "RESULT", "host.clear_memory", "host.random", "RESULT" }))
+        throw new Exception($"bad order or writeback: {step} {string.Join(",", probe.Trace)}");
+    Console.WriteLine("EFFECTS " + reader.Identity.PackageSha256);
+}
+using (var reader = PackageReader.Import(args[4], args[5], CompatDispatch.Authorize))
+using (var package = reader.OpenSession())
+{
+    if (CompatDispatch.DispatchAllowed("DELETE_SAVE") || CompatDispatch.DispatchAllowed("PUBLIC_PROC()"))
+        throw new Exception("dispatch policy");
+    foreach (var name in new[] { "PUBLIC_PROC", "public_proc", "SYSTEM_TITLE" })
+    {
+        var graph = package.Enter(package.Title, out var entry);
+        var read = package.Grants.Single(b => package.Name(b) == "RESULTS");
+        var vm = new KojoSession(4, graph, new RouteDispatch(package, CompatDispatch.DispatchAllowed),
+            new CompatDispatch([]), new Ports(), [new(read, new KeyPort(name))], () => 1);
+        var k = package.Title;
+        var step = vm.Start(new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant));
+        if (name == "PUBLIC_PROC")
+        {
+            if (step.State != 1 || !vm.OwnedWait!.NoFocus) throw new Exception("child NF dispatch");
+            step = vm.Resume(new(step.Key, 0, default, 2));
+        }
+        if (name == "SYSTEM_TITLE" ? step.Code != "CAPABILITY_DENIED" :
+            step.State != 2 || step.Result != Value.I64(name == "PUBLIC_PROC" ? 7 : 8))
+            throw new Exception($"dispatch result {step}");
+        package.ReleaseGraph();
+    }
+}
+foreach (var path in args.Skip(6))
+{
+    using var reader = PackageReader.Import(path, args[0]);
+    if (reader.Identity.PackageSha256 != args[1]) throw new Exception("wrong version");
+    using var session = reader.OpenSession();
+    var program = session.Enter(session.Title, out var entry);
+    var ports = new Ports();
+    var key = session.Title;
+    var route = new KojoRoute(key.Domain, key.ActorNo, key.Author, key.EventClass, key.EventKey, key.Variant);
+    var vm = new KojoSession(1, program, new RouteDispatch(session), new CompatDispatch([]), ports, [], () => 1);
+    var step = vm.Start(route);
+    if (step.State != 1 || vm.Waiting is not { Kind: 2 } wait || reader.PinnedPages == 0)
+        throw new Exception($"not a choice: {step}");
+    var choice = wait.Options.Single();
+    if (choice.Label.Single().Value.Text != "snow") throw new Exception("label");
+    var snapshot = vm.Capture(vm.Stack(0, false, false, true), [9]);
+    using (var staged = vm.StagePackage()) vm.PrepareRestore(snapshot, staged)();
+    if (vm.Resume(new Answer(step.Key, choice.Id, default, 1)).Code != "INPUT_STALE")
+        throw new Exception("old key accepted");
+    step = step with { Key = vm.Waiting!.Key };
+    var result = vm.Resume(new Answer(step.Key, choice.Id, default, 1));
+    if (reader.PinnedPages != 0) throw new Exception("graph not released");
+    if (result.State != 2 || result.Result != Value.I64(17) || ports.Accepted.Single().Value != Value.I64(73))
+        throw new Exception($"wrong result: {result}");
+    var authors = new List<KojoRoute>();
+    session.Index.Walk((k, _) => {
+        if (k.ActorNo == 42) authors.Add(new(k.Domain, k.ActorNo, k.Author, k.EventClass, k.EventKey, k.Variant));
+    });
+    if (authors.Count != 2 || authors[0].Author == authors[1].Author) throw new Exception("authors");
+    var cache = RegexRuntime.Cache;
+    var constant = cache.Get("^snow$", true);
+    var label = choice.Label.Single().Value.Text!;
+    if (!cache.IsMatch("^s", label, false) || cache.IsMatch("^z", label, false)) throw new Exception("dynamic");
+    if (vm.Start(authors[0] with { Author = 0 }).Code != "CAPABILITY_DENIED") throw new Exception("fallback");
+    void Replay()
+    {
+        var outer = vm.Start(authors[0]);
+        if (outer.State != 1 || vm.Waiting is not { } pending) throw new Exception("outer");
+        using var child = session.Stage();
+        var sibling = new KojoSession(2, child.Enter(child.Title, out _), new RouteDispatch(child),
+            new CompatDispatch([]), ports, [], () => 2);
+        var inner = sibling.Start(authors[1]);
+        if (inner.State != 2 || inner.Result != Value.I64(29) || vm.Waiting?.Key != outer.Key)
+            throw new Exception("nested author overwrote caller");
+        var option = pending.Options.Single();
+        if (!ReferenceEquals(constant, cache.Get("^snow$", true)) || !constant.IsMatch(option.Label.Single().Value.Text!))
+            throw new Exception("pattern reuse");
+        var done = vm.Resume(new Answer(outer.Key, option.Id, default, 1));
+        if (done.State != 2 || done.Result != Value.I64(17) || ports.Accepted.Last().Value != Value.I64(73))
+            throw new Exception("reentry");
+    }
+    Replay();
+    RouteCounters.BeginSteady();
+    Replay();
+    Task.Run(() => {
+        if (!ReferenceEquals(constant, cache.Get("^snow$", true))) throw new Exception("worker cache");
+    }).GetAwaiter().GetResult();
+    var stats = cache.Snapshot();
+    var measured = RouteCounters.EndSteady(stats.ConstantFirstUses, stats.ConstantEvictionReentries,
+        stats.HistoryEvictions, stats.DynamicRequests, stats.DynamicChanges, 0);
+    Console.WriteLine("HOT " + System.Text.Json.JsonSerializer.Serialize(measured));
+    Console.WriteLine("CHOICE " + reader.Identity.PackageSha256);
+}
+// Deterministic service boundary only. The real decoder and VM own all control flow.
+sealed class KeyPort(string name) : IAtomicHost
+{
+    public ServiceResult Invoke(uint id, ReadOnlySpan<Value> args, ulong invocation) =>
+        args is [{ Kind: 1, Scalar: 0 }] ? new(0, Value.String(name), "OK") : throw new Exception("not RESULTS:0");
+}
+sealed class EffectPorts(Dictionary<uint, string> names) : ICorePorts, IAtomicHost
+{
+    public readonly List<string> Trace = [];
+    private ulong token;
+    private long result = 10;
+    public ulong NextInvocationId() => ++token;
+    public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong id)
+    {
+        if (id != (ulong)Trace.Count + 1) throw new Exception("invocation id");
+        string name = names[capability];
+        Trace.Add(name);
+        switch (name)
+        {
+            case "RESULT" when args is [{ Kind: 1, Scalar: 0 }]: return new(0, Value.I64(result), "OK");
+            case "host.clear_memory" when args.IsEmpty:
+                result = 20;
+                return new(0, default, "OK");
+            case "host.random" when args is [{ Kind: 1, Scalar: 11 }]: return new(0, Value.I64(3), "OK");
+            default: throw new Exception(name);
+        }
+    }
+    public void Accept(in Answer answer) => throw new Exception();
+    public int Draw(uint site, int count) => throw new Exception();
+    public void Say(ReadOnlySpan<Rendered> text, uint style, byte flags) => throw new Exception();
+}
+sealed class Ports : ICorePorts, IAtomicHost
+{
+    public readonly List<Answer> Accepted = [];
+    public void Accept(in Answer answer) => Accepted.Add(answer);
+    public int Draw(uint site, int count) => throw new Exception();
+    public ulong NextInvocationId() => throw new Exception();
+    public void Say(ReadOnlySpan<Rendered> text, uint style, byte flags) => throw new Exception();
+    public ServiceResult Invoke(uint capability, ReadOnlySpan<Value> args, ulong id) => throw new Exception();
+}
+''', encoding='utf-8')
+    sdk = ROOT / '.local/win-wave1/sdk9/dotnet.exe'
+    result = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(project), '--',
+                             *map(str, args)], cwd=tmp_path,
+                            env={**os.environ, 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
+                                 'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE': '1'},
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+    assert result.returncode == 0, result.stdout
+    return result
 
 
 class LaunchTests(unittest.TestCase):
@@ -102,20 +469,35 @@ class LaunchTests(unittest.TestCase):
         self.assertFalse(self.store.exists())
 
     def test_csv_bound_slot_requires_exact_runtime_table(self):
+        import io
+        from tools.n01.binary_verify import PackageView, _Cursor, native_profile, records
         from tools.n01.pack import compile_pack
         author = self.root / 'author'
         (author / 'CSV').mkdir(parents=True)
         table = b'7,GardenSeed\r\n'
+        (author / 'CSV/GAMEBASE.CSV').write_bytes(self.base.read_bytes())
         (author / 'CSV/FLAG.CSV').write_bytes(table)
         (author / 'garden.erb').write_bytes(b'@SYSTEM_TITLE\nFLAG:GardenSeed = 1\nRETURN 0\n')
-        self.pack.write_bytes(compile_pack(author))
-        op = json.loads(self.pack.read_bytes())['units'][0]['ops'][0]
-        self.assertEqual(op['value']['dest']['indices'], [7])
-        runtime = self.base.with_name('flag.csv')
+        self.pack = self.pack.with_suffix('.etw')
+        data = compile_pack(author)
+        self.pack.write_bytes(data)
+        files = {'GAMEBASE.CSV': self.base.read_bytes(), 'FLAG.CSV': table}
+        view = PackageView(io.BytesIO(data), launch.verify_native(data, files))
+        grants, _ = native_profile(view, launch._native_tables(files))
+        # The entry Effect must still write FLAG:7, even if a different CSV
+        # would assign the name to a different slot at launch.
+        entry = _Cursor(next(records(view.block(view.boot[0]))))
+        self.assertEqual((entry.u(1), entry.u(1), entry.u(2)), (5, 1, 1))
+        entry.ref()
+        entry.u()
+        entry.take(entry.u())
+        self.assertEqual((grants[entry.u() - 1].name, entry.u()), ('write.FLAG', 2))
+        self.assertEqual((entry.u(1), entry.u(8), entry.u(1), entry.u(8)), (1, 7, 1, 1))
+        runtime = self.base.with_name('FLAG.CSV')
         for data in (None, b'8,GardenSeed\r\n', b'7,GardenSeed\n'):
             if data is not None:
                 runtime.write_bytes(data)
-            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'CSV dependency'), self.select():
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'PACK_CAPABILITY: .*CSV mismatch'), self.select():
                 self.fail('Missing or different FLAG table admitted')
             self.assertFalse(self.store.exists())
         runtime.write_bytes(table)

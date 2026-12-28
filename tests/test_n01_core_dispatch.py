@@ -1,8 +1,7 @@
-import json
 import unittest
 
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 
 
 class SharedDispatch(unittest.TestCase):
@@ -13,7 +12,7 @@ class SharedDispatch(unittest.TestCase):
                         '@Can_Act3(PLAYER)\nRETURN PLAYER\n'})
         self.assertFalse(unit(result).issues, unit(result).issues)
         result.draft('a.erb')
-        ops = json.loads(_pack(result))['units'][0]['ops']
+        ops = _rule_proof(result)['units'][0]['ops']
         for op, arg in zip(ops[:2], [1, 0], strict=True):
             with self.subTest(arg=arg):
                 self.assertEqual(op['kind'], 'try-form-args')

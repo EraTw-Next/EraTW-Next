@@ -176,6 +176,19 @@ public partial class NextWorkbench
                 StretchMode=TextureRect.StretchModeEnum.KeepAspectCovered };
             _atlasPaper.SetMeta("map_source", _atlasOriginalName);
             _chart.AddChild(_atlasPaper); _atlasPaper.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+            // The VM clock owns the cadence. Subscribe only to paint changes:
+            // rebuilding BindAtlas here would clear focus, scroll and gestures.
+            var paint = new Godot.Timer { WaitTime = 1.0 / 60, Autostart = true };
+            long revision = 0;
+            paint.Timeout += () =>
+            {
+                if (!_atlas.IsVisibleInTree() || NextBridge.RefreshRevision(_frame) is not long next ||
+                    revision == next) return;
+                revision = next;
+                _chart.QueueRedraw();
+                _atlasPaper.QueueRedraw();
+            };
+            _atlas.AddChild(paint);
             _atlasArtChoice=AddButton(_atlas,"插画：原样",0,14,120,42,()=>{
                 if (!_atlas.IsVisibleInTree() || !_owner.ScrollReady()) return;
                 _atlasArtMode=_atlasArtId switch { null => 1, 99 => 0, _ => 2 };
@@ -264,7 +277,7 @@ public partial class NextWorkbench
             CancelGesture();
             var region=f.Region!; var here=region.Current!;
             bool home=HomeMenu(f);
-            string timer = f.TimeoutMs > 0 && NextBridge.Latest is { AuthorShowsTimer: true } ? " · 限时" : "";
+            string timer = f.TimeoutMs > 0 && f.AuthorShowsTimer ? " · 限时" : "";
             UpdateAtlasArt(here.Area, home);
             bool encounter=travel && f.FunctionName=="SKIP_MOVE";
             int scroll = _travelList.ScrollVertical;

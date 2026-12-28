@@ -3,6 +3,10 @@
 import re
 
 
+# Process.SystemProc.ablupWaitInput calls one ordinary procedure at its
+# header for 0..99. All other input goes to USERABLUP.
+ABLUP_PROCEDURES = tuple(f'ABLUP{i}' for i in range(100))
+
 # Process.SystemProc: mandatory procedures, optional procedures, event groups.
 # TRAIN also dispatches the actual numbered COM/COM_ABLE declarations.
 ORDERED_SCENES = {

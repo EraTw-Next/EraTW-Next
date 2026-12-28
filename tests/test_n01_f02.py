@@ -4,7 +4,7 @@ import unittest
 
 from tests.test_n01_f09_arrays import build, unit
 from tools.n01.compiler import DebugCase, Inclusive
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 from tools.n01.terms import Builtin, Choice, Draw, Expr, Literal, Method, Slot, calls
 
 
@@ -13,7 +13,7 @@ class OrderedControl(unittest.TestCase):
         source = '@SYSTEM_TITLE\n' + body + '\nRETURN\n' + methods
         result = build({'a.erb': source})
         self.assertFalse([(u.name, i.code, i.at.line) for u in result.files['a.erb'] for i in u.issues])
-        wire = json.loads(_pack(result))['units'][0]['ops']
+        wire = _rule_proof(result)['units'][0]['ops']
         result.draft('a.erb')
         return unit(result).ops, wire
 

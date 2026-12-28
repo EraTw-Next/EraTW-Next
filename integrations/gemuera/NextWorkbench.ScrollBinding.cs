@@ -384,8 +384,7 @@ public partial class NextWorkbench
                 {
                     // Only the printed weekday is new. Never infer it from the day counter.
                     string amount = cash.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
-                    var date = System.Text.RegularExpressions.Regex.Match(line.Raw,
-                        $@"\A\s*{day}日目\s*\(([日月火水木金土])\)\s*所持金\s*[:：]\s*[\\¥￥]\s*{amount}\s*\z");
+                    var date = RegexRuntime.Cache.Match($@"\A\s*{day}日目\s*\(([日月火水木金土])\)\s*所持金\s*[:：]\s*[\\¥￥]\s*{amount}\s*\z", line.Raw, constant: false);
                     if (date.Success)
                     {
                         _shopWeekday = "周" + "日一二三四五六"["日月火水木金土".IndexOf(date.Groups[1].Value[0])];
@@ -426,8 +425,7 @@ public partial class NextWorkbench
             bool Pair(string left, string a, string right, string b) =>
                 NativeStatus.ReadNumber(frame, a) is long av && NativeStatus.ReadNumber(frame, a + "Max") is long am && am > 0 &&
                 NativeStatus.ReadNumber(frame, b) is long bv && NativeStatus.ReadNumber(frame, b + "Max") is long bm && bm > 0 &&
-                System.Text.RegularExpressions.Regex.IsMatch(raw,
-                    $@"\A\s*{left}\s*▅{{28}}\s*\(\s*{av}\s*/\s*{am}\s*\)\s*{right}\s*▅{{28}}\s*\(\s*{bv}\s*/\s*{bm}\s*\)\s*\z");
+                RegexRuntime.Cache.IsMatch($@"\A\s*{left}\s*▅{{28}}\s*\(\s*{av}\s*/\s*{am}\s*\)\s*{right}\s*▅{{28}}\s*\(\s*{bv}\s*/\s*{bm}\s*\)\s*\z", raw, constant: false);
             bool shown = vitals ? Pair("[体體]力", "health", "[气氣気]力", "spirit") :
                 Pair("精力", "energy", "TSP", "tsp") || Pair("TSP", "tsp", "精力", "energy");
             return shown ? first : null;

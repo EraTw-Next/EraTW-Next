@@ -1,10 +1,9 @@
 """Ordered physical lines, guard scope and draft re-import."""
-import json
 import os
 import unittest
 
 from tests.test_n01_f09_arrays import build, unit
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 from tools.n01.terms import Expr, Index, Literal, Slot
 
 
@@ -14,7 +13,7 @@ class PhysicalLines(unittest.TestCase):
         result = build({'a.erb': source, **files})
         self.assertFalse([(u.name, i.at.line, i.code) for u in result.files['a.erb'] for i in u.issues])
         result.draft('a.erb')
-        return unit(result), json.loads(_pack(result))['units']
+        return unit(result), _rule_proof(result)['units']
 
     def test_debug(self):
         for command, expected in [('PRINTFORMW 消息  ', ['text', 'newline', 'wait']),

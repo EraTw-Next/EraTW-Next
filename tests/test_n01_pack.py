@@ -12,6 +12,134 @@ from tools.n01.batch import Profile, Session
 from tools.n01.pack import compile_pack, main
 
 
+def test_binary_load(tmp_path):
+    """One real import and five single-fault imports, all through the host reader."""
+    import os
+    import subprocess
+    import struct
+    from xml.sax.saxutils import quoteattr
+    from tools.n01.binary_pack import _assemble, host_digest
+    from tools.n01.binary_verify import PackageView, verify_package
+
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'winter.erb').write_bytes(b'@SYSTEM_TITLE\nRETURN 17\n@Frost\nPRINT mint\nRETURN 29\n')
+    routes = ((('kojo', 42, 'winter', 'scene', 'frost', ''), 'Frost'),)
+    mother = compile_pack(source, profile=Profile.native_rules(), routes=routes)
+    identity = verify_package(mother, tables=())
+    assert mother[:8] == b'ETWKJ001' and identity['packageSha256'] == sha256(mother).hexdigest()
+    view = PackageView(io.BytesIO(mother), identity)
+    actor, = (row for row in view.leaf(0) if row[1] == 42)
+    assert view.resolve(actor[:6]) == actor[6:]
+    text, = (i for i, row in view.blocks.items() if row[1] == 3)
+    assert text not in view.boot
+    core = view.boot[0]
+    offset = view.blocks[core][4]
+    flipped, version, capability = map(bytearray, (mother, mother, mother))
+    flipped[offset] ^= 1
+    struct.pack_into('<H', version, 8, 2)
+    capability[55] |= 0x80
+    blocks = []
+    for i, row in view.blocks.items():
+        raw = bytearray(view.block(i))
+        if i == core:
+            count, = struct.unpack_from('<I', raw)
+            first = 8 + 4*count
+            assert raw[first+1] == 1
+            raw[first+1] = 2
+        blocks.append((row[1], bytes(raw), view.deps[row[7]:row[7]+row[8]]))
+    sections = []
+    for i in (2, 3, 4):
+        pos, size = struct.unpack_from('<QQ', mother, 128+i*64+8)
+        sections.append(mother[pos:pos+size])
+    flags = _assemble(blocks, *sections, view.caps & ~4, view.abi)
+    inputs = tmp_path / 'packages'
+    inputs.mkdir()
+    packages = [mother, mother[:127], flipped, version, capability, flags]
+    paths = [inputs / f'{i}.etw' for i in range(len(packages))]
+    for path, data in zip(paths, packages):
+        path.write_bytes(data)
+
+    repo = Path(__file__).resolve().parents[1]
+    sdk = repo / '.local/win-wave1/sdk9/dotnet.exe'
+    host = repo / 'integrations/gemuera/KojoHost'
+    core_dir = repo / 'packages/kojo-core'
+    files = [host / f'{name}.cs' for name in ('BlockLease', 'PackageIndex', 'PackageReader', 'PackageSession')]
+    files += [core_dir / f'{name}.cs' for name in ('Contracts', 'Nodes', 'Verifier', 'Execution', 'Frames')]
+    links = ''.join(f'<Compile Include={quoteattr(str(path))}/>' for path in files)
+    project = tmp_path / 'Admission.csproj'
+    project.write_text(f'''<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>
+      <OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><UseAppHost>false</UseAppHost>
+      <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NuGetAudit>false</NuGetAudit>
+      <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources></PropertyGroup>
+      <ItemGroup>{links}</ItemGroup></Project>''', encoding='utf-8')
+    (tmp_path / 'Program.cs').write_text(r'''
+using EraTW.Next.GEmuera;
+using EraTW.Next.KojoCore;
+
+var abi = args[0];
+var route = new PackageKey(uint.Parse(args[1]), uint.Parse(args[2]), uint.Parse(args[3]),
+                           uint.Parse(args[4]), uint.Parse(args[5]), uint.Parse(args[6]));
+uint text = uint.Parse(args[7]);
+PackageIdentity identity;
+using (var imported = PackageReader.Import(args[8], abi)) identity = imported.Identity;
+Console.WriteLine($"ADMIT {identity.PackageSha256} {identity.SourceManifestSha256} {identity.ContentRevision}");
+using (var cold = PackageReader.OpenCold(args[8], identity, abi, cacheBytes: 0))
+{
+    if (cold.BytesRead != cold.Offset(1)) throw new Exception("cold open scanned data");
+    long read = 0;
+    cold.ReadObserved += (id, offset, size) => { if (id == text) read += size; };
+    using var session = cold.OpenSession();
+    void Run(PackageKey key, long expected, string expectedText)
+    {
+        var program = session.Enter(key, out var entry);
+        var ports = new Ports();
+        var result = new Execution(program, ports, ports).Advance(1, entry);
+        if (result.State != 2 || result.Result != Value.I64(expected) || ports.Text != expectedText)
+            throw new Exception($"return {result}, text={ports.Text}");
+        session.ReleaseGraph();
+    }
+    Run(session.Title, 17, "");
+    if (read != 0) throw new Exception("title read private text");
+    Run(route, 29, "mint");
+    var once = read;
+    if (once == 0 || cold.PinnedPages != 0 || cold.CachedBytes != 0) throw new Exception("cold page not released");
+    Run(route, 29, "mint");
+    if (read != 2*once) throw new Exception("no actual reload");
+}
+foreach (var path in args.Skip(9))
+{
+    try { using var unexpected = PackageReader.Import(path, abi); throw new Exception("accepted " + path); }
+    catch (PackageException ex) { Console.WriteLine($"REJECT {ex.Code} {ex.Message}"); }
+}
+sealed class Ports : IAtomicHost, ICorePorts
+{
+    public string Text = "";
+    public void Say(ReadOnlySpan<Rendered> parts, uint style, byte flags)
+    { foreach (var part in parts) Text += part.Value.Text; }
+    public ServiceResult Invoke(uint cap, ReadOnlySpan<Value> values, ulong id) => throw new Exception();
+    public ulong NextInvocationId() => throw new Exception();
+    public int Draw(uint id, int count) => throw new Exception();
+    public void Accept(in Answer answer) => throw new Exception();
+}
+''', encoding='utf-8')
+    result = subprocess.run([str(sdk) if sdk.is_file() else 'dotnet', 'run', '--project', str(project), '--',
+                             host_digest().hex(), *map(str, actor[:6]), str(text), *map(str, paths)],
+                            cwd=tmp_path, env={**os.environ, 'DOTNET_CLI_TELEMETRY_OPTOUT': '1',
+                                               'DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE': '1'},
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8', errors='replace')
+    print(result.stdout)
+    assert result.returncode == 0, result.stdout
+    assert 'ADMIT ' + ' '.join(identity[k] for k in ('packageSha256', 'sourceManifestSha256',
+                                                   'contentRevision')) in result.stdout
+    rejected = [line for line in result.stdout.splitlines() if line.startswith('REJECT ')]
+    assert [line.split()[1] for line in rejected] == [
+        'PACK_BOUNDS', 'PACK_DIGEST', 'PACK_VERSION', 'PACK_CAPABILITY', 'PACK_DECODE']
+    assert f'block={core}' in rejected[-1] and 'record=1' in rejected[-1]
+    assert set(inputs.iterdir()) == set(paths)
+    assert all(path.read_bytes() == data for path, data in zip(paths, packages))
+
+
 class ProjectedSpanTests(unittest.TestCase):
     def test_taste_projection_uses_own_count_not_shared_nearby_counter(self):
         from tools.n01.kojo_finish_a import _taste
@@ -1510,10 +1638,15 @@ RETURNF ARG'''
                 compile_pack(source, profile=profile)
 
     def test_n0138_times_and_closed_for_exits(self):
+        from tools.n01.binary_verify import verify_package
+        from tools.n01.kojo_core import CoreLoweringError
+        from tools.n01.pack import _rule_proof
+
         source, draft = self.root / 'source', self.root / 'draft'
         source.mkdir()
         draft.mkdir()
         profile = Profile.native_rules()
+
         entry = source / 'tide.erb'
         loop = 'FOR LOCAL, 0, 2\nSIF LOCAL\nCONTINUE\nNEXT\n'
         jump = 'IF ARG\nGOTO Shore\nENDIF\n'
@@ -1521,7 +1654,9 @@ RETURNF ARG'''
                            'SIF ARG\nGOTO Reef\nWAIT\n$Reef\nIF LOCAL\nTIMES FLAG:ARG, -0.2500\nENDIF\n'
                            + loop + 'ENDSELECT\n@Passage\nSELECTCASE ARG\nCASE 1\n'
                            + jump + loop + jump + '$Shore\nRETURN 1\nENDSELECT').encode())
-        units = json.loads(compile_pack(source, profile=profile))['units']
+        verify_package(compile_pack(source, profile=profile), native=True, tables=())
+        original = Session().build(source, profile)
+        units = _rule_proof(original)['units']
         first, second = (u['ops'] for u in units)
         self.assertEqual(first[0]['value'], dict(type='Builtin', name='CSVCALLNAME', args=[7]))
         self.assertEqual(first[1]['value'], [dict(type='Literal', text='bay')])
@@ -1533,10 +1668,14 @@ RETURNF ARG'''
 
         self.assertEqual(flow(first), [('break', 'do'), ('loop', 0), ('continue', 'for')])
         self.assertEqual(flow(second), [('break', 'do'), ('continue', 'for'), ('break', 'do'), ('loop', 0)])
-        story = Session().build(source, profile).draft(entry.name)
+        story = original.draft(entry.name)
         self.assertIn('倍率写入 FLAG:ARG, -0.2500', story)
         (draft / 'tide.story').write_text(story, encoding='utf-8')
-        other = json.loads(compile_pack(draft, drafts=True, profile=profile))['units']
+        # Check exact edit round-trip separately. Author text cannot acquire
+        # the native TIMES write to FLAG by spelling the original operation.
+        other = _rule_proof(Session().build(draft, profile, drafts=True))['units']
+        with self.assertRaisesRegex(CoreLoweringError, 'native update only'):
+            compile_pack(draft, drafts=True, profile=profile)
         for a, b in zip(units, other, strict=True):
             self.assertEqual([(o['kind'], o['value']) for o in a['ops']], [(o['kind'], o['value']) for o in b['ops']])
         for bad in ('TIMES FLAG, 01.0', 'TIMES FLAG, 1e2', 'TIMES ARGS, 1.0', 'TIMES FLAG:(RAND:2), 1.0',

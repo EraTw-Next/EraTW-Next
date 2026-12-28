@@ -72,14 +72,15 @@ class Wave9BindingTests(unittest.TestCase):
         self.assertFalse(unit.issues)
 
     def test_saved_variable_and_procedure_do_not_share_a_namespace(self):
-        import json
         from tests.n01_proof import declared_line
-        from tools.n01.pack import _pack
+        from tools.n01.pack import _pack, _rule_proof
         build = self.active_build({
             'dims.erh': '#DIM CHARADATA SAVEDATA trait_store, 3\n#DIM SAVEDATA Scores, 4, 6\n',
             'main.erb': '@SYSTEM_TITLE\nCALL TRAIT_STORE\nRETURN\n@TRAIT_STORE\nLOCAL = trait_store:TARGET:0\nRETURN\n',
         })
-        packet = json.loads(_pack(build))
+        packet = _rule_proof(build)
+        with self.assertRaisesRegex(ValueError, 'no trusted storage layout'):
+            _pack(build)
         self.assertEqual([(v['name'], v['save']) for v in packet['shared']],
                          [('trait_store', True), ('Scores', True)])
         self.assertEqual(packet['units'][0]['ops'][0]['value']['target'], 1)

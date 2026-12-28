@@ -1,0 +1,108 @@
+"""Only generated miniature packages and temp directories; these are not release receipts."""
+from hashlib import sha256
+import json
+import zlib
+
+import pytest
+
+from tools.n01.binary_pack import encode_programs
+from tools.n01.binary_verify import verify_package
+from tools.n01.launch import _wire
+from tools.n01.compiler import lower
+from tools.n01.kojo_core import lower_unit
+from tools.signoff.asset_budget_audit import LIMIT, main
+
+
+@pytest.fixture
+def release(tmp_path, monkeypatch):
+    source, bundle = tmp_path / "source", tmp_path / "bundle"
+    assets = source / "resources"
+    assets.mkdir(parents=True)
+    raw = b"@SYSTEM_TITLE\nPRINT winter\nRETURN\n"
+    (source / "scene.erb").write_bytes(raw)
+    unit, = lower(raw, author=False, aliases={})
+    program = lower_unit(unit)
+    spans = {s: [("scene.erb", sha256(raw).hexdigest(), s)] for node in program.nodes for s in node.sources}
+    receipt = {}
+    payload = encode_programs([program], {1: spans}, metrics=receipt)
+    pack = tmp_path / "native.etw"
+    pack.write_bytes(payload)
+    identity = verify_package(payload, tables=())
+    mounted = bundle / "mount/n01"
+    mounted.mkdir(parents=True)
+    (mounted / "native.etw").write_bytes(payload)
+    wire = _wire(identity).encode("ascii")
+    (mounted / "native.identity").write_bytes(wire)
+    tables = bundle / "mount/tables/CSV"
+    tables.mkdir(parents=True)
+    (tables / "slot.csv").write_bytes(b"1,slot")
+    reference = tmp_path / "ref.py"
+    reference.write_text("# fixture: never launched\n", encoding="utf-8")
+    for key, value in (("PA_SOURCE", source), ("PA_REF", reference), ("PA_BUNDLE", bundle)):
+        monkeypatch.setenv(key, str(value))
+    receipt.update(publishable=True, pendingRouteRawBudget=0, totalUpperBound=len(payload),
+                   packageSha256=identity["packageSha256"])
+    return assets, pack, receipt, len(wire) + len(b"1,slot")
+
+
+def run(pack, receipt, *options):
+    pack.with_name("native.etw.report.json").write_text(json.dumps(receipt), encoding="utf-8")
+    return main(["--pack", str(pack), "--format", "json", *map(str, options)])
+
+
+def test_exact_cap_counts_only_shipped_bytes(release, tmp_path, capsys):
+    assets, pack, receipt, registered = release
+    (assets / "archive.png").write_bytes(b"P" * 10000)
+    loose = tmp_path / "frames.aa"
+    loose.write_bytes(b" q \n")
+    receipt["totalUpperBound"] = LIMIT - registered - loose.stat().st_size
+    assert run(pack, receipt, "--extra-assets", loose, loose) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["total_upper_bound_bytes"], result["headroom_bytes"]) == ("PASS", LIMIT, 0)
+    assert result["deployed_sidecar_bytes"] == registered + 4
+    assert result["categories"]["image"]["raw_bytes"] == 10000
+
+
+def test_pending_bytes_plus_sidecars_one_byte_over(release, capsys):
+    _, pack, receipt, registered = release
+    receipt["pendingRouteRawBudget"] = LIMIT + 1 - pack.stat().st_size - registered
+    assert run(pack, receipt) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (result["status"], result["headroom_bytes"], result["proven_over_bytes"]) == ("FAIL", -1, 1)
+
+
+def test_source_distribution_and_duplicates_without_pack(tmp_path, capsys):
+    assets = tmp_path / "resources"
+    (assets / "Snake").mkdir(parents=True)
+    for name in ("a.png", "b.webp", "Snake/01.GIF", "z.gif", "bgm.ogg", "frame.aa", "ids.csv"):
+        (assets / name).write_bytes(b"same" if name in ("a.png", "b.webp") else name.encode())
+    assert main(["--source", str(tmp_path), "--format", "both"]) == 2
+    encoded, markdown = capsys.readouterr().out.split("\n", 1)
+    result = json.loads(encoded)
+    rows = result["categories"]
+    assert result["status"] == "UNVERIFIED" and result["headroom_bytes"] is None
+    assert rows["image"] == dict(files=3, raw_bytes=13, zlib_bytes=2*len(zlib.compress(b"same")) +
+                                 len(zlib.compress(b"z.gif")), duplicate_waste_bytes=4)
+    assert [rows[k]["files"] for k in ("snake_gif", "audio", "art_text", "csv")] == [1, 1, 1, 1]
+    assert "| SHA-256 waste B |" in markdown and "| UNVERIFIED |" in markdown
+
+
+def test_layout_only_or_unknown_increment_cannot_pass(release, capsys):
+    _, pack, receipt, _ = release
+    assert run(pack, dict(receipt, publishable=False)) == 2
+    assert json.loads(capsys.readouterr().out)["total_upper_bound_bytes"] is None
+    assert run(pack, dict(receipt, totalUpperBound=None)) == 2
+    assert json.loads(capsys.readouterr().out)["headroom_bytes"] is None
+
+
+def test_absent_live_paths_or_wrong_mounted_package(release, monkeypatch, capsys):
+    _, pack, receipt, _ = release
+    with monkeypatch.context() as m:
+        m.delenv("PA_REF")
+        m.delenv("PA_BUNDLE")
+        assert run(pack, receipt) == 2
+        reasons = json.loads(capsys.readouterr().out)["reasons"]
+        assert {"PA_REF entry missing", "PA_BUNDLE mounted native.etw missing"} <= set(reasons)
+    (pack.parent / "bundle/mount/n01/native.etw").write_bytes(b"not the tested candidate")
+    assert run(pack, receipt) == 1
+    assert "mounted package SHA-256 differs" in json.loads(capsys.readouterr().out)["reasons"]

@@ -13,6 +13,20 @@ _SOUND = {'k30_sound_fella': (2107, 2125), 'k30_sound_vibe': (2126, 2140)}
 _LIBS = {'SPTALK': 'ERB/ステータス表示関連/顔絵表示.ERB', '背景图片打印': 'ERB/魔改内容/QOL_IMAGE.ERB', 'QOL_SPTALK': 'ERB/魔改内容/PRINT系/Toolkits.ERB', 'CONVERT_STR_TO_HTML': 'ERB/魔改内容/PRINT系/Toolkits.ERB'}
 
 
+_BOOKS = 'ERB/口上・メッセージ関連/個人口上/'
+_ORIN = _BOOKS + '036 Orin [お燐]/【36】阿燐-吧友自制/M_KOJO_K36_1_イベント.ERB'
+_OKUU = _BOOKS + '037 Okuu [お空]/カウンターお空/M_KOJO_K37_イベント.ERB'
+_COLOR = 'M_KOJO_吧友火焔猫燐制作_COLOR_K36'
+_SCENES = {
+    (36, '【36】阿燐-吧友自制', _ORIN, 'm_kojo_吧友火焔猫燐制作_event_k36_1'):
+        {'M_KOJO_COLOR_K37', _COLOR},
+    (1, '灵梦-少女之梦', _BOOKS + '001 Reimu [霊夢]/灵梦-少女之梦/M_KOJO_K1_2_functions.ERB',
+     'isaac_display_com_image'): {'IMAGE_CHARA_OVERRIDE', 'PRINT_IMAGE'},
+    (9, '夢美', _BOOKS + '009 Yumemi [夢美]/夢美/Lib/M_KOJO_K9_関数ライブラリ.ERB',
+     'k9_すかーとめくり'): {'画像セット', '画像一斉表示'},
+}
+
+
 def prepare(new, scope, package, project_in, aliases):
     """Bind the new mixed-media procedure, never truncate its color argument for the old ABI."""
     if package.opaque or scope.kojo_base or not (scope.native and scope.engine_ordered and scope.headers_known):
@@ -88,11 +102,41 @@ def prepare(new, scope, package, project_in, aliases):
             required.append(target)
         add(path, name, body, argc, required)
 
+    # Resolve the real two-layer/figure helpers before their callers. Never
+    # manufacture a portrait, default colour, size or wait for an absent branch.
+    figure = _LIBS['背景图片打印']
+    for name in ('GET_DEFAULT_IMAGE_FLAGS', 'EXPRESSION_NORMALIZE'):
+        add(figure, name, _block(new, figure, name))
+    mixed(figure, 'BUILD_XRAY_IMAGE_BLOCK', 3, ())
+    mixed(figure, 'QOL_GET_BASE_RESOURCE', 9, ())
+    mixed(figure, 'BUILD_MOB_IMAGE_BLOCK', 9, ())
+    mixed(figure, 'BUILD_CHARA_IMAGE_BLOCK', 12, ('BUILD_XRAY_IMAGE_BLOCK', 'QOL_GET_BASE_RESOURCE'))
+    mixed(figure, 'BUILD_FIGURE_HTML', 9, ('GET_DEFAULT_IMAGE_FLAGS', 'EXPRESSION_NORMALIZE',
+                                           'BUILD_MOB_IMAGE_BLOCK', 'BUILD_CHARA_IMAGE_BLOCK'))
+    graphics = 'ERB/グラフィック表示ライブラリ/グラフィック表示.ERB'
+    mixed(graphics, '画像セット', 10, ())
+    mixed(graphics, '画像一斉表示', 4, ())
+    for path, name in ((_ORIN, _COLOR), (_OKUU, 'M_KOJO_COLOR_K37')):
+        # These two leaf functions consist of a concrete SETCOLOR then E's
+        # implicit return. Keep the procedure/return, never guess a default colour.
+        body = _block(new, path, name)
+        if body and all(line.startswith(('@', '#LOCAL')) or line.lstrip().upper().startswith('SETCOLOR ')
+                        for line in body.splitlines()):
+            def packed_rgb(m):
+                rgb = tuple(int(v) for v in m.groups())
+                return 'SETCOLOR 0x%02X%02X%02X' % rgb if max(rgb) <= 255 else m[0]
+            body = re.sub(r'(?im)^\s*SETCOLOR\s+(\d+)\s*,\s*(\d+)\s*,\s*(\d+)[ \t]*$', packed_rgb, body)
+            add(path, name, body + 'RETURN\n', 0)
+    for name in ('IMAGE_KOJO_OVERRIDE', 'IMAGE_CHARA_DISPATCH'):
+        mixed(image, name, 5, ())
+    mixed(image, 'IMAGE_CHARA_OVERRIDE', 5, ('IMAGE_KOJO_OVERRIDE', 'IMAGE_CHARA_DISPATCH'))
+
     mixed(_UI, 'RESOLVE_KOJO_COLOR', 2, ('HTMLCCHK',))
     mixed(kit, 'LAYOUT_IMG_TEXT', 6, ())
     mixed(kit, 'IMG_TALK', 6, ('RESOLVE_KOJO_COLOR', 'LAYOUT_IMG_TEXT'))
+    figure_dep = ('BUILD_FIGURE_HTML',) if 'v22s_build_figure_html' in result else ()
     mixed(kit, 'QOL_SPTALK', 8, ('SPLIT_SINGLE', 'RESOLVE_KOJO_COLOR', 'HTMLCCHK',
-                                  'LAYOUT_IMG_TEXT', 'IMG_TALK'))
+                                  'LAYOUT_IMG_TEXT', 'IMG_TALK') + figure_dep)
     add(kit, 'CONVERT_STR_TO_HTML', _block(new, kit, 'CONVERT_STR_TO_HTML'))
     # Never fold missing settings to false, or silently omit the figure layers.
     bg = '背景图片打印'
@@ -108,6 +152,20 @@ def prepare(new, scope, package, project_in, aliases):
 def project(raw, requests, held, scope, ports):
     if not (scope.native and scope.engine_ordered and scope.headers_known) or scope.kojo_base:
         return raw, scope
+    lines = None
+    for row in requests:
+        name = row['name'].casefold()
+        edges = _SCENES.get((row['actor'], row['author'], row['path'], name))
+        if not edges or row['conflict'] or name in held:
+            continue
+        if lines is None:
+            lines = raw.decode('utf-8').split('\n')
+        for i in range(row['line'], min(row['end'], len(lines))):
+            call = re.match(r'^(\s*)CALL(?:FORM)?\s+([^\s(,;]+)', lines[i], re.I)
+            if call and call[2].upper() in edges and 'v22s_' + call[2].casefold() in ports:
+                lines[i] = call[1] + 'CALL V22S_' + call[2].upper() + lines[i][call.end():]
+    if lines is not None:
+        raw = '\n'.join(lines).encode()
     local = {r['name'].casefold(): r for r in requests if r['actor'] == 30 and r['author'] == '映姫様'
              and r['path'] == _LIBRARY and not r['conflict'] and r['name'].casefold() not in held}
     if not local:

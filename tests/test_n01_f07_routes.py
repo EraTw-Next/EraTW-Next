@@ -1,11 +1,10 @@
-import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tools.n01.batch import Profile, Session
-from tools.n01.pack import _pack
+from tools.n01.pack import _rule_proof
 
 
 class OrderedRoutes(unittest.TestCase):
@@ -19,7 +18,7 @@ class OrderedRoutes(unittest.TestCase):
     def packet(self, body):
         build = self.build(body)
         self.assertFalse([(u.name, i.at.line, i.code) for u in build.files['test.erb'] for i in u.issues])
-        units = json.loads(_pack(build))['units']
+        units = _rule_proof(build)['units']
         build.draft('test.erb')
         return units
 

@@ -3,6 +3,7 @@
 Keep v17 TRAIN_MESSAGE and the real outer TRY. Specialize only closed, selected
 COM/SCOM wrappers. The per-position, per-turn guard belongs to a native method.
 """
+from collections import Counter
 from dataclasses import replace
 from hashlib import sha256
 import re
@@ -263,7 +264,7 @@ def _prologue(scope, check, *, paint=True):
     return entry.ops
 
 
-def _redirect(unit, paint, check, prelude):
+def _redirect(unit, paint, check, prelude, *, body_only=False):
     # Keep every actual branch and the author's return, including omitted
     # TRAIN, SIF, RETURN 1 and side effects. Change only exact zero-arg calls.
     if (unit.method or unit.params or unit.private or unit.issues or not unit.ops
@@ -282,7 +283,8 @@ def _redirect(unit, paint, check, prelude):
                 return None
             ops[i] = op._replace(value=Call(TRAIN, ()))
             trains += 1
-    if not body or not (trains or check):
+    if not body or not (trains or check or body_only and paint and len(ops) == 2
+                        and ops[0].kind == 'call' and ops[1][:2] == ('return', Slot('RESULT', (0,)))):
         return None
     at = unit.ops[0].at
     edges = {Call('kj98_paint', ()): Call(paint, ()), Call('kj98_check', ()): Call(check, ())}
@@ -314,6 +316,7 @@ def activate(units, leaves, package, scope, rows, owners, prefixes, index, incom
              old, previous, resolver, unique, reasons, original, *, absent_colors=None):
     """Work in the approved runtime namespace. Retain source-side vetoes too."""
     from . import kojo21_b1 as b1, kojo21_b3 as b3, kojo21_b4 as b4
+    from .w4_abcd_facade import project_command
     if not units or not _PLUGINS <= leaves.keys() or 'display_com_image' not in old:
         return {}
     for op in units[TRAIN][2].ops:
@@ -327,12 +330,13 @@ def activate(units, leaves, package, scope, rows, owners, prefixes, index, incom
     # physical books before projection too; another book's old spelling may
     # now name the default runtime (#98). Only ordinary COM/SCOM checks apply.
     sources = {(r['path'], r['line']): r for r in original if _root(r)}
-    source_checks = {(kc._book(r), r['key'].casefold()) for r in original
-                     if '_message_messagecheck_' in r['name'].casefold()}
+    source_checks = Counter((kc._book(r), r['key'].casefold()) for r in original
+                            if '_message_messagecheck_' in r['name'].casefold())
     declared = {r['name'].casefold(): r for r in rows if unique[r['name'].casefold()] == 1}
-    prelude = {flag: _prologue(scope, flag) for flag in (False, True)}
+    # Templates are shared only within this symbol table. Checker names,
+    # command number and COM/SCOM remain specific to the physical book.
+    templates = {}
     moved, paths, groups = {}, set(), {}
-    no_paint = {}
     for r in rows:
         if not _root(r):
             continue
@@ -400,29 +404,31 @@ def activate(units, leaves, package, scope, rows, owners, prefixes, index, incom
         source = sources.get((r['path'], r['line']))
         if not source:
             continue
+        ambiguous = False
         def present(priority):
+            nonlocal ambiguous
             def suffix(row):
                 if priority:
                     return f'm_kojo_message_messagecheck_pri_general_k{row["actor"]}'
                 return row['key'].casefold().replace('_message_', '_message_messagecheck_', 1)
             label = 'm_kojo' + prefix + suffix(r)[6:]
-            if unique[label] or package.labels[label] or (kc._book(source), suffix(source)) in source_checks:
+            count = source_checks[kc._book(source), suffix(source)]
+            if count > 1 or package.labels[label] > 1:
+                ambiguous = True
+            if unique[label] or package.labels[label] or count:
                 return label
             return None
-        if present(priority=True):
-            continue  # ambiguous priority handler: never fall through to an ordinary check
-        check = present(priority=False)
-        if check:
-            gate = peer(check)
-            if (not gate or gate.method or gate.params or not kc.auxiliary_frame(gate)
-                    or declared[check]['kind']!='auxiliary'):
-                continue
-        entry = prelude[bool(check)]
-        if paint is None:
-            if bool(check) not in no_paint:
-                no_paint[bool(check)] = _prologue(scope, bool(check), paint=False)
-            entry = no_paint[bool(check)]
+        command = project_command(r, scope, present, peer, declared, paint, templates=templates)
+        if ambiguous or command is None:
+            continue
+        check = command.specific or (command.calls[0].name if command.calls else None)
+        entry = command.entry
         adapted = b1.redirect(unit, paint, check, entry, body)
+        if adapted is None:
+            from .kojo_slots import AUNN_COM, AUNN_PARENT
+            if (key == AUNN_PARENT and r['path'] == AUNN_COM and who == (120, '阿吽海外版')
+                    and prefix == '_egg' and body == key + '_1'):
+                adapted = _redirect(unit, paint, check, entry, body_only=True)
         if adapted is None and absent_colors is not None and body == key + '_1':
             from . import kojo22_p
             adapted = (b3.redirect(r, unit, paint, check, entry) or b4.redirect(r, unit, paint, check, entry)
@@ -433,7 +439,7 @@ def activate(units, leaves, package, scope, rows, owners, prefixes, index, incom
         incoming[key] = adapted
         reasons.pop(key,None)
         paths.add(r['path'])
-        moved[key] = selector, paint, body, check
+        moved[key] = selector, paint, body, command
     for path in paths:
         raw, group = frozen[path]
         frozen[path] = raw, tuple(incoming[u.name] if u.name in moved else u for u in group)
@@ -475,7 +481,7 @@ def bound(files, wrappers, planned, owners, chains, *, absent_colors=None):
     selected = {n for o in ops if o.kind == 'try-form' and o.at.line in (180,182)
                 for n, steps in o.routes or () if steps is not None}
     for unit in entries:
-        owner, paint, body, check = planned[unit.name]
+        owner, paint, body, command = planned[unit.name]
         required = {TRAIN, 'display_com_image'} | b1.required(unit, body)
         if paint is None:
             missing = (absent_colors or {}).get(body)
@@ -483,8 +489,8 @@ def bound(files, wrappers, planned, owners, chains, *, absent_colors=None):
                 raise ValueError('Color miss changed after binding: '+unit.name)
         else:
             required.add(paint)
-        if check:
-            required.add(check)
+        if command is not None:
+            required.update(command.required(unit))
         direct = {o.value.name for o in unit.ops if o.kind=='call'}
         if (owner not in selected or owners.get(unit.name)!=owner or unit.name not in chains
                 or 'train_message' in direct or not required <= direct

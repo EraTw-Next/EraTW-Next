@@ -13,7 +13,7 @@ namespace EraTW.Next.GEmuera;
 
 internal static partial class NativeRegion
 {
-    private static object? Read(VariableToken? token, long[] indices, bool activePrivate = false)
+    private static object? Read(VariableToken? token, long[] indices, bool activePrivate = false, string? empty = null)
     {
         if (token is null || token.IsCalc || token.IsLocal || token.IsReference ||
             token.IsPrivate && !activePrivate ||
@@ -23,7 +23,7 @@ internal static partial class NativeRegion
         {
             token.CheckElement(indices);
             return token.IsInteger ? token.GetIntValue(null, indices) :
-                token.IsFloat ? token.GetFloatValue(null, indices) : token.GetStrValue(null, indices);
+                token.IsFloat ? token.GetFloatValue(null, indices) : token.GetStrValue(null, indices) ?? empty;
         }
         catch (Exception error) when (error is CodeEE or IndexOutOfRangeException or ArgumentOutOfRangeException)
         { return null; }
@@ -32,6 +32,10 @@ internal static partial class NativeRegion
     private static object? Read(string variable, params long[] indices) =>
         Read(GlobalStatic.IdentifierDictionary?.GetVariableToken(variable, null, false), indices);
     internal static object? ReadValue(string variable, params long[] indices) => Read(variable, indices);
+    // VariableTerm maps unassigned string cells to "" only after a valid read.
+    // Observational captures above keep the raw value, including null.
+    internal static object? ReadTerm(VariableToken? token, params long[] indices) =>
+        token is { IsForbid: false } ? Read(token, indices, empty: "") : null;
     private static long? Number(string variable, params long[] indices) => Read(variable, indices) as long?;
     private static string? Text(string variable, params long[] indices) => Read(variable, indices) as string;
     private static long? PrivateNumber(CalledFunction call, string name) =>
