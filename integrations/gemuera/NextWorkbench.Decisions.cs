@@ -90,6 +90,7 @@ public partial class NextWorkbench
                     ActivatePresented(intent);
                 }, command.Dangerous);
         }).Where((_, i) => TextChoiceAllowed(frame, frame.Choices[i])).ToArray();
+        _tools.SetSkin(_drawer.Appearance);
         _tools.Search("查找行动", actions);
         OnSheetChanged();
     }

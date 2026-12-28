@@ -60,6 +60,7 @@ internal sealed class FfmpegMediaStream : IDisposable
 // can recover from a short stall without the audio clock running away.
 internal struct PcmDelivery
 {
+    internal const int LeadFrames = MediaInfo.SampleRate / 5;
     private long _sent;
     private long _presented;
 
@@ -75,7 +76,7 @@ internal struct PcmDelivery
             double period = MediaInfo.SampleRate / info.FramesPerSecond;
             // At low frame rates the clock must still reach the next video
             // frame, including a whole block straddling its timestamp.
-            double lead = Math.Max(MediaInfo.SampleRate / 5, period + MediaInfo.SamplesPerBlock);
+            double lead = Math.Max(LeadFrames, period + MediaInfo.SamplesPerBlock);
             // Already mixed but inaudible samples cannot advance PlayedFrames
             // yet. Counting them against the lead can deadlock a slow device.
             if (end - sink.PendingOutputFrames > _presented * period + lead) return false;
@@ -244,7 +245,9 @@ internal sealed class DecoderRun : IDisposable
     public void Pump(IMediaSink sink, double delta)
     {
         if (_closed || _info is not { } info || _video is not { } video) return;
-        int budget = 16;
+        // Refill the whole permitted lead after a costly frame. TryPush still
+        // limits every block against the last picture and actual audio clock.
+        int budget = (PcmDelivery.LeadFrames + MediaInfo.SamplesPerBlock - 1) / MediaInfo.SamplesPerBlock;
         if (_audio is { } audio)
         {
             budget = FeedPcm(sink, info, audio, budget);

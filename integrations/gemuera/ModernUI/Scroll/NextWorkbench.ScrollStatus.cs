@@ -880,7 +880,7 @@ public partial class NextWorkbench
                 _answerKeys[page.Total + 1].Disabled = page.End == page.Total;
                 _confirmTitle.Text += $"　 第 {start+1}–{page.End} 项 / 共 {page.Total} 项";
             }
-            bool editor = FreeAnswer(frame);
+            bool editor = _answerRow.GetParent() == _answers;
             if (turning)
             {
                 var scroll = new Vector2(0, page[start].Position.Y);
@@ -1040,9 +1040,12 @@ public partial class NextWorkbench
         {
             CancelAnswerPress();
             int font = AnswerFont;
-            bool free = FreeAnswer(frame);
             bool interaction = _interactionPrompt.Visible;
             _confirmBody.AddThemeFontSizeOverride("normal_font_size", PromptFont);
+            // Reflow the mounted controls even while the next wait is arriving.
+            // Preserve the pointer pad's height and its editor on a font change.
+            if (_answerRow.GetParent() == _answers) _sendAnswer.AddThemeFontSizeOverride("font_size", font);
+            if (resizing && frame.Choices.IsEmpty) { FitQuestion(); return; }
             int width = interaction ? 473 : 732;
             if (interaction) _answers.Position = new Vector2(16, 108);
             _answers.Size = new Vector2(width, 44);
@@ -1070,10 +1073,8 @@ public partial class NextWorkbench
                 right -= (int)_latestNotice.Size.X + 6;
             }
             _confirmTitle.Size = new Vector2(right - _confirmTitle.Position.X, 34);
-            if (free) _sendAnswer.AddThemeFontSizeOverride("font_size", font);
-            if (free && frame.Choices.IsEmpty)
+            if (frame.Choices.IsEmpty)
             {
-                if (resizing) { FitQuestion(); return; }
                 _confirmTitle.Text = _questionHeading;
                 _confirmBody.Text = _questionText;
                 int buttons = frame.ButtonSurface?.BlankButtons ?? 0;
@@ -1860,17 +1861,15 @@ public partial class NextWorkbench
         private void SyncMuteKey()
         {
             bool? muted = _owner.ReadGameMute();
-            _audioKey.Disabled = _muteMaster.Disabled = muted is null;
+            _audioKey.Disabled = muted is null;
             _audioKey.Text = muted switch { true => "静音开", false => "静音关", null => "无声道" };
             _audioKey.AccessibilityName = muted switch { true => "开声", false => "静音", null => "无主声道" };
-            _muteMaster.Text = _muteMaster.AccessibilityName = muted is bool on ? "静音 · " + SwitchState(on) : "无主声道";
-            if (muted is bool observed)
-            {
-                var p = CurrentLook;
-                SwitchInk(_audioKey, p, observed);
-                SwitchInk(_muteMaster, p, observed);
-            }
+            if (muted is bool observed) SwitchInk(_audioKey, CurrentLook, observed);
             _audioKey.TooltipText = muted switch { true => "游戏已静音", false => "游戏声音已开启", null => "无主声道" };
+            if (_muteMaster?.IsVisibleInTree() != true) return;
+            _muteMaster.Disabled = muted is null;
+            _muteMaster.Text = _muteMaster.AccessibilityName = muted is bool on ? "静音 · " + SwitchState(on) : "无主声道";
+            if (muted is bool active) SwitchInk(_muteMaster, CurrentLook, active);
         }
     }
 }

@@ -131,7 +131,7 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
                 AddChild(_player);
             }
             _player.Stream = _generator = new AudioStreamGenerator
-                { MixRate = MediaInfo.SampleRate, BufferLength = .12f };
+                { MixRate = MediaInfo.SampleRate, BufferLength = (float)PcmDelivery.LeadFrames / MediaInfo.SampleRate };
             _player.VolumeLinear = _muted ? 0 : _gain;
             _player.Play();
             SyncPlayback();

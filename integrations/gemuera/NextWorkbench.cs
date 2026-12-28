@@ -165,9 +165,7 @@ public partial class NextWorkbench : Control
         startup?.Mark("scroll");
         if (!await YieldBootFrame(budgeted: true)) return;
         startup?.Mark("yieldScrollBuild");
-        // Style the hidden save grid before the first live title binding.
-        // Refresh still reapplies it if the player changes theme during boot.
-        _scroll!.StyleGallery();
+        BindCheckpointGallery();
         if (!await YieldBootFrame(budgeted: true, probe: "gallery")) return;
         BuildCharacterArt();
         if (!await YieldBootFrame(budgeted: true, probe: "art")) return;

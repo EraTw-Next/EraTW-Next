@@ -16,6 +16,17 @@ internal sealed partial class PresentationDrawer
     private readonly Font _bodyFont = FolioSkin.Body(), _titleFont = FolioSkin.Heading();
     private Control _emblem = null!;
 
+    // Share the mounted theme and its font resources across settings, sheets
+    // and the workspace. The scroll can also change themes outside the drawer.
+    internal (FolioSkin Skin, Theme Theme) Appearance
+    {
+        get
+        {
+            if (_skin != _skins[_readSkin()]) UpdateSkin();
+            return (_skin, _panel.Theme);
+        }
+    }
+
     private void UpdateSkin()
     {
         int index = _readSkin();

@@ -130,7 +130,6 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         _settings.Changed += Refresh;
         CurrentPage = settings.Current.SettingsPage;
         UseTreeOrder();
-        Arrange();
     }
 
     private bool _displayPending;
@@ -179,6 +178,12 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     public void SelectPage(int page)
     {
         if ((uint)page >= _pages.Length) return;
+        if (_buildRows[page] is { } build)
+        {
+            _buildRows[page] = null;
+            build();
+            UseTreeOrder();
+        }
         InterruptDrag();
         ++_positionRequest;
         _pendingPosition = null;

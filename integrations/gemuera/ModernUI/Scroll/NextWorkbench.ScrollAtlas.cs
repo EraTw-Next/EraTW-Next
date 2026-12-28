@@ -614,7 +614,8 @@ public partial class NextWorkbench
                 _hint.Text = _storyHint = "收起后可从「" + _allActions.Text + "」重新查看";
             }
             _atlasDismiss ??= _returnKey;
-            LayoutAtlas(); Refresh();
+            LayoutAtlas();
+            TintAtlas();
             if (IsVisibleInTree()) FocusOverlay(false);
             if (home && (scroll > 0 || focus is not null))
             {
@@ -684,13 +685,19 @@ public partial class NextWorkbench
         private void TintAtlas()
         {
             var p=CurrentLook;
+            var disabled = Box(new Color(p.ChromeBg,.97f),p.ChromeBorder,1,8);
             foreach(var key in _mapKeys)
             {
                 bool primary=key.HasMeta("home_primary");
-                StyleButton(key,new Color(p.ActiveSealBg,1),primary ? p.AccentBar : p.ChromeBorder,p.ActiveText,p.AccentText,
-                    borderWidth:primary ? 2 : 1,radius:8);
-                key.AddThemeStyleboxOverride("disabled",Box(new Color(p.ChromeBg,.97f),p.ChromeBorder,1,8));
-                key.AddThemeColorOverride("font_disabled_color",p.Muted);
+                key.BeginBulkThemeOverride();
+                try
+                {
+                    StyleButton(key,new Color(p.ActiveSealBg,1),primary ? p.AccentBar : p.ChromeBorder,p.ActiveText,p.AccentText,
+                        borderWidth:primary ? 2 : 1,radius:8);
+                    key.AddThemeStyleboxOverride("disabled", disabled);
+                    key.AddThemeColorOverride("font_disabled_color",p.Muted);
+                }
+                finally { key.EndBulkThemeOverride(); }
             }
         }
     }

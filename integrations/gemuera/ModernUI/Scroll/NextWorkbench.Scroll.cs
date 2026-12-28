@@ -283,6 +283,7 @@ public partial class NextWorkbench
         private ColorRect AddRule(Control parent, float x, float y, float w, float h = 1f)
         {
             var r = At(parent, new ColorRect { MouseFilter = MouseFilterEnum.Ignore }, x, y, w, h);
+            if (_paintedTheme >= 0) r.Color = CurrentLook.Rule;
             _rules.Add(r);
             return r;
         }
@@ -301,6 +302,12 @@ public partial class NextWorkbench
             };
             l.AddThemeFontOverride("font", latin ? _sans : _song);
             l.AddThemeFontSizeOverride("font_size", Math.Max(12, size - 2));
+            if (_paintedTheme >= 0)
+            {
+                var p = CurrentLook;
+                l.AddThemeColorOverride("font_color", group == _accentLabels ? p.AccentText :
+                    group == _mutedLabels ? p.Muted : p.Ink);
+            }
             group.Add(l);
             return At(parent, l, x, y, w, h);
         }

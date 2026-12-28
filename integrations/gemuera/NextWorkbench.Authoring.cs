@@ -28,7 +28,7 @@ public partial class NextWorkbench
             _workbench.CloseRequested += () => { if (_overlays.Top == UiLayer.Authoring) _overlays.Back(); };
             _workbench.PrivacyRequested += () => TogglePrivacy(false);
         }
-        _workbench.SetSkin(ScrollView.DrawerSkins[ScrollView.DrawerTheme(_scroll)]);
+        _workbench.SetSkin(_drawer.Appearance);
         _authorLayer.Show();
         _scroll?.PauseForGesture();
         OnSheetChanged();

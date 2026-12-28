@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Godot;
 
@@ -28,7 +29,7 @@ public partial class NextWorkbench
         private async Task<bool> BuildScrollSettingsAsync(NextWorkbench owner)
         {
             _settings = CreateChrome(_veil, 364, 192, 1192, 696, out _);
-            _settings.Name = "BetaSettings";
+            _settings.Name = "AdvancedSettings";
             AddLabel(_settings, "设  置", 42, 24, 178, 52, 32, _accentLabels);
             _pageTitle = AddLabel(_settings, "", 278, 28, 578, 46, 28, _inkLabels);
             KeyButton(_settings, "关闭", 1056, 26, 100, 44, CloseOverlay, 20);
@@ -44,28 +45,10 @@ public partial class NextWorkbench
                     278, 126, 860, 424);
             }
             if (!await owner.YieldBootFrame(budgeted: true)) return false;
-            BuildDisplayPage(_settingPages[0]);
-            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-display")) return false;
-            BuildReadingPage(_settingPages[1]);
-            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-reading")) return false;
-            BuildControlsPage(_settingPages[2]);
-            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-controls")) return false;
-            BuildSoundPage(_settingPages[3]);
-            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-sound")) return false;
-            BuildAiConnectionPage(_settingPages[4]);
-            if (!await owner.YieldBootFrame(budgeted: true)) return false;
-            BuildAiNarration(At(_settingPages[4], new Control(), 0, 328, 860, 96));
+            // Command and mod review read these live fields, even before
+            // visiting settings. Keep exactly one copy of their session state.
+            BuildAiConnectionFields(_settingPages[4]);
             if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-connection")) return false;
-            BuildAiPlanPage(_settingPages[5]);
-            AddRule(_settingPages[5], 0, 269, 856);
-            BuildAiMemoryPage(At(_settingPages[5], new Control(), 0, 284, 860, 138));
-            if (!await owner.YieldBootFrame(budgeted: true, probe: "settings-plan")) return false;
-            // Paint after the existing handlers finish, including revocations.
-            foreach (var edit in new[] { _aiUrl, _aiModel, _aiSecret, _aiLimit })
-                edit.TextChanged += _ => TintGrants();
-            foreach (var page in new[] { _settingPages[4], _settingPages[5] })
-                foreach (var node in page.FindChildren("*", "Button", true, false))
-                    if (node is Button key) key.Pressed += TintGrants;
             _pageHint = AddLabel(_settings, "", 278, 555, 860, 32, 18, _mutedLabels);
             AddRule(_settings, 34, 600, 1124);
             AddLabel(_settings, "Ctrl + ← / →   切换页面", 40, 621, 302, 48, 18, _mutedLabels, true);
@@ -77,9 +60,38 @@ public partial class NextWorkbench
             return true;
         }
 
+        private void EnsureSettingsPage(int index)
+        {
+            var page = _settingPages[index];
+            switch (index)
+            {
+                case 0 when _fullScreen == null: BuildDisplayPage(page); return;
+                case 1 when _typeSample == null: BuildReadingPage(page); return;
+                case 2 when _tabShortcut == null: BuildControlsPage(page); return;
+                case 3 when _levelCaption == null: BuildSoundPage(page); return;
+                case 4 when _aiStatus == null:
+                    BuildAiConnectionPage(page);
+                    BuildAiNarration(At(page, new Control(), 0, 328, 860, 96));
+                    foreach (var edit in new[] { _aiUrl, _aiModel, _aiSecret, _aiLimit })
+                        edit.TextChanged += _ => TintGrants();
+                    break;
+                case 5 when _planBody == null:
+                    BuildAiPlanPage(page);
+                    AddRule(page, 0, 269, 856);
+                    BuildAiMemoryPage(At(page, new Control(), 0, 284, 860, 138));
+                    break;
+                default: return;
+            }
+            // Newly built grant buttons repaint after their existing handlers,
+            // including revocations. Returning to a tab does not reconnect them.
+            foreach (var node in page.FindChildren("*", "Button", true, false))
+                if (node is Button key) key.Pressed += TintGrants;
+        }
+
         private void SelectSettingsPage(int page)
         {
             _settingIndex = (page + _settingPages.Length) % _settingPages.Length;
+            EnsureSettingsPage(_settingIndex);
             UpdateOverlayInput();
             for (int i = 0; i < _settingPages.Length; i++) _settingPages[i].Visible = _settingIndex == i;
             _pageTitle.Text = PageTitles[_settingIndex];
@@ -87,41 +99,25 @@ public partial class NextWorkbench
             _settingTabs[_settingIndex].GrabFocus();
             if (_settingIndex == 4) RefreshAiConnectionPage();
             if (_settingIndex == 5) { RefreshAiPlanPage(); RefreshAiMemoryPage(); }
-            Refresh();
+            StyleActionButtons(_buttons.Where(b => b.IsVisibleInTree() && _settings.IsAncestorOf(b)));
+            RefreshSettingsLabels();
         }
 
         private void BuildDisplayPage(Control page)
         {
             AddLabel(page, "绘卷主题", 0, 0, 450, 38, 21, _accentLabels);
-            const float themeGap = 13, themeRowWidth = 854;
-            float themeWidth = Math.Min(204, (themeRowWidth - themeGap * (BetaThemes.Length - 1)) / BetaThemes.Length);
-            for (int i = 0; i < BetaThemes.Length; ++i)
-            {
-                int index = i;
-                var key = KeyButton(page, BetaThemes[i].Name, i * (themeWidth + themeGap), 48, themeWidth, 55,
-                    () => ApplyScrollPreferences(index), 22);
-                key.Name = BetaThemes[i].Id;
-            }
+            ThemeChoices(page, 0, 48, 854, 55, 13, 22);
             AddRule(page, 0, 133, 854);
             _fullScreen = KeyButton(page, "全屏", 0, 163, 204, 46, () => {
                 var window = GetWindow();
                 window.Mode = IsFullscreen() ? Window.ModeEnum.Windowed : Window.ModeEnum.Fullscreen;
                 RefreshSettingsLabels();
             });
-            _motion = KeyButton(page, "减少动态", 217, 163, 204, 46, () => {
-                _still = !_still; ApplyScrollPreferences(_themeIndex);
-            });
+            _motion = KeyButton(page, "减少动态", 217, 163, 204, 46, ToggleMotion);
             AddLabel(page, "全屏仅本次生效，减少动态可抑制震屏。", 442, 163, 412, 46, 18, _mutedLabels);
             AddRule(page, 0, 244, 854);
             AddLabel(page, "临时演出预览", 0, 267, 420, 40, 21, _accentLabels);
-            string[] effects = ["gloom_filter", "vignette_pulse", "blood_splash", "screen_shake", "clear"];
-            string[] titles = ["阴沉", "心跳", "冲击", "震屏", "清空演出"];
-            for (int i = 0; i < effects.Length; ++i)
-            {
-                string effect = effects[i];
-                var key = KeyButton(page, titles[i], i * 173, 320, 160, 50, () => PlayBetaEffect(effect));
-                key.Name = effect;
-            }
+            EffectChoices(page, 0, 320, 173, 160, 50);
         }
 
         private bool IsFullscreen() => GetWindow().Mode is Window.ModeEnum.Fullscreen or Window.ModeEnum.ExclusiveFullscreen;
@@ -136,11 +132,7 @@ public partial class NextWorkbench
             _readFont = KeyButton(page, "字体", 314, 154, 215, 46, () => {
                 _sansReading = !_sansReading; ApplyScrollPreferences(_themeIndex);
             });
-            _speed = KeyButton(page, "速度", 548, 154, 300, 46, () => {
-                _rate = _rate switch { 18 => 36, 36 => 72, 72 => 0, _ => 18 };
-                if (_rate == 0) RevealPassage();
-                ApplyScrollPreferences(_themeIndex);
-            });
+            _speed = KeyButton(page, "速度", 548, 154, 300, 46, CycleSpeed);
             _scrollPace = KeyButton(page, "自动滚动", 0, 237, 292, 46, () => {
                 _autoPace = _autoPace switch { 15 => 30, 30 => 60, _ => 15 };
                 ApplyScrollPreferences(_themeIndex);
@@ -234,40 +226,66 @@ public partial class NextWorkbench
         private void TintGrants()
         {
             var p = CurrentLook;
-            SwitchInk(_aiConnect, p, _aiEnabled);
-            SwitchInk(_aiSpeech, p, _aiShare);
-            SwitchInk(_aiMemorySend, p, _aiCarry);
-            SwitchInk(_aiTitles, p, _aiSendTitles);
-            SwitchInk(_localRecall, p, _keepRecall);
-            SwitchInk(_slotRecall, p, _saveRecall);
+            if (_aiConnect?.IsVisibleInTree() == true)
+            {
+                SwitchInk(_aiConnect, p, _aiEnabled);
+                SwitchInk(_aiSpeech, p, _aiShare);
+                SwitchInk(_aiMemorySend, p, _aiCarry);
+                SwitchInk(_aiTitles, p, _aiSendTitles);
+            }
+            if (_localRecall?.IsVisibleInTree() == true)
+            {
+                SwitchInk(_localRecall, p, _keepRecall);
+                SwitchInk(_slotRecall, p, _saveRecall);
+            }
         }
 
         private void RefreshSettingsLabels()
         {
-            if (_fullScreen is null) return;
+            if (!_quickSettings.IsVisibleInTree() && !_settings.IsVisibleInTree()) return;
             var p = CurrentLook;
             void Setting(Button key, string label, bool on)
             {
                 key.Text = key.AccessibilityName = label + " · " + SwitchState(on);
                 SwitchInk(key, p, on);
             }
-            Setting(_quickMotion, "减少动态", _still);
-            Setting(_motion, "减少动态", _still);
-            Setting(_fullScreen, "全屏", IsFullscreen());
-            Setting(_tabShortcut, "Tab 展开意图", _useTab);
-            Setting(_rightClick, "右键收起", _useRightClick);
-            TintGrants();
-            _readFont.Text = _sansReading ? "字体 · 黑体" : "字体 · 宋体";
-            _scrollPace.Text = $"自动滚动 · {_autoPace} 像素 / 秒";
-            _typeSample.AddThemeFontOverride("font", _sansReading ? _sans : _song);
-            _typeSample.AddThemeFontSizeOverride("font_size", _type);
-            RefreshVolumeLabel();
+            void ReadingButtons(Button size, Button speed)
+            {
+                size.Text = $"字号   {_type}  ·  复位";
+                speed.Text = _rate == 0 ? "正文 · 瞬显" : $"正文 · 每秒 {_rate} 字";
+            }
+            if (_quickSettings.Visible)
+            {
+                ReadingButtons(_quickSize, _quickSpeed);
+                Setting(_quickMotion, "减少动态", _still);
+                return;
+            }
+            switch (_settingIndex)
+            {
+                case 0:
+                    Setting(_motion, "减少动态", _still);
+                    Setting(_fullScreen, "全屏", IsFullscreen());
+                    break;
+                case 1:
+                    ReadingButtons(_size, _speed);
+                    _readFont.Text = _sansReading ? "字体 · 黑体" : "字体 · 宋体";
+                    _scrollPace.Text = $"自动滚动 · {_autoPace} 像素 / 秒";
+                    _typeSample.AddThemeFontOverride("font", _sansReading ? _sans : _song);
+                    _typeSample.AddThemeFontSizeOverride("font_size", _type);
+                    break;
+                case 2:
+                    Setting(_tabShortcut, "Tab 展开意图", _useTab);
+                    Setting(_rightClick, "右键收起", _useRightClick);
+                    break;
+                case 3: RefreshVolumeLabel(); break;
+                default: TintGrants(); break;
+            }
         }
 
         internal void RefreshVolumeLabel()
         {
-            if (_levelCaption == null) return;
             SyncMuteKey();
+            if (_levelCaption?.IsVisibleInTree() != true) return;
             int bus = AudioServer.GetBusIndex("Master");
             _levelCaption.Text = bus < 0 ? "无主声道" : $"音量  {MasterLevel}%";
         }

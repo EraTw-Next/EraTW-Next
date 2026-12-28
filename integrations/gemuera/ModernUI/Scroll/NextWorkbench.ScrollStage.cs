@@ -87,7 +87,6 @@ public partial class NextWorkbench
             BuildQuickSettings();
             if (!await owner.YieldBootFrame(budgeted: true)) return false;
             if (!await BuildScrollSettingsAsync(owner)) return false;
-            _settings.Name = "AdvancedSettings";
             startup?.Part("settings");
             if (!await owner.YieldBootFrame(budgeted: true, probe: "settings")) return false;
             BuildBetaPanels();
@@ -488,6 +487,7 @@ public partial class NextWorkbench
             var token = BetaThemes[_themeIndex];
             foreach (var b in buttons)
             {
+                if (!b.IsVisibleInTree() && _settings.IsAncestorOf(b)) continue;
                 // TintModernHud supplies the complete style for these rows.
                 // Avoid a temporary theme and layout invalidation while held.
                 if (timedRows && _right.IsAncestorOf(b) && UsesHudStyle(b)) continue;
@@ -530,9 +530,7 @@ public partial class NextWorkbench
             var p = CurrentLook;
             var token = BetaThemes[_themeIndex];
             ApplyStageLight();
-            _quickSize.Text = _size.Text = $"字号   {_type}  ·  复位";
             _auto.Text = BetaAutoEnabled ? "自动开" : "自动关";
-            _quickSpeed.Text = _speed.Text = _rate == 0 ? "正文 · 瞬显" : $"正文 · 每秒 {_rate} 字";
             Paper.SetScene(_locale, _emblem);
             Paper.UseScrim(p.AccentBar, p.AccentText, p.ChromeInner, p.ChromeShadow);
             Paper.SetLook(_night, _still, Speaker.Visible);
@@ -546,7 +544,7 @@ public partial class NextWorkbench
                 scrimMat.SetShaderParameter("panel_size", _scrimRect.Size);
             }
             timing?.Part("paper");
-            TintAtlas();
+            if (_atlas.IsVisibleInTree()) TintAtlas();
             TintNoticeBar(p, _systemBody.GetVScrollBar());
             TintWorldNotice(p);
             _shopEnergyBar.Color = p.AccentBar;
@@ -576,12 +574,15 @@ public partial class NextWorkbench
             _message.AddThemeStyleboxOverride("normal", Box(new Color(p.ChromeBg, .95f), p.ChromeBorder, 1, token.Radius, 12, 6, p.ChromeShadow, 6));
             _message.AddThemeColorOverride("font_color", p.Ink);
             timing?.Part("relief");
-            foreach (var r in _rules) r.Color = p.Rule;
-            foreach (var l in _inkLabels) l.AddThemeColorOverride("font_color", p.Ink);
-            foreach (var l in _accentLabels) l.AddThemeColorOverride("font_color", p.AccentText);
-            foreach (var l in _mutedLabels) l.AddThemeColorOverride("font_color", p.Muted);
-            if (NativeStatus.ReadNumber(_frame, "timeStopped") is > 0)
-                _tspText.AddThemeColorOverride("font_color", p.AccentText);
+            if (_paintedTheme != _themeIndex)
+            {
+                foreach (var r in _rules) r.Color = p.Rule;
+                foreach (var l in _inkLabels) l.AddThemeColorOverride("font_color", p.Ink);
+                foreach (var l in _accentLabels) l.AddThemeColorOverride("font_color", p.AccentText);
+                foreach (var l in _mutedLabels) l.AddThemeColorOverride("font_color", p.Muted);
+            }
+            _tspText.AddThemeColorOverride("font_color",
+                NativeStatus.ReadNumber(_frame, "timeStopped") is > 0 ? p.AccentText : p.Ink);
             // A translucent paper has no fixed luminance. Outline the headings
             // against the illustration and give each tab its own opaque ink pair.
             foreach (var label in new[] { _roleTitle, _selfTitle, _shopEnergy, _directoryTitle, _emptyGroup, _noInteraction })
@@ -622,7 +623,8 @@ public partial class NextWorkbench
             }
             Speaker.AddThemeColorOverride("font_color", p.SpeakerInk);
             timing?.Part("inputs");
-            RefreshSettingsLabels();
+            if (_veil.IsVisibleInTree()) RefreshSettingsLabels();
+            if (_muteMaster?.IsVisibleInTree() != true) SyncMuteKey();
             timing?.Part("settings");
             var readingFont = _sansReading ? _sans : _song;
             Passage.AddThemeFontOverride("normal_font", readingFont);
@@ -637,7 +639,7 @@ public partial class NextWorkbench
                 _systemBody.AddThemeFontSizeOverride("normal_font_size", PromptFont);
             timing?.Part("passage");
             TintProfile();
-            StyleGallery();
+            if (_owner._checkpointPanel.Visible) StyleGallery();
             timing?.Part("gallery");
             TintModernHud();
             timing?.Part("chrome");

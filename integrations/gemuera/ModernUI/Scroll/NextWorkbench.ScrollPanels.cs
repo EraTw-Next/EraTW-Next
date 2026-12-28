@@ -92,6 +92,42 @@ public partial class NextWorkbench
         private Panel _quickSettings = null!;
         private Button _quickSize = null!, _quickMotion = null!, _quickSpeed = null!, _quickCheckpoint = null!;
 
+        private void ThemeChoices(Control page, float x, int y, float width, int height, int gap, int size)
+        {
+            float stride = (width + gap) / BetaThemes.Length;
+            for (int i = 0; i < BetaThemes.Length; i++)
+            {
+                int index = i;
+                var key = KeyButton(page, BetaThemes[i].Name, x + i * stride, y, stride - gap, height,
+                    () => ApplyScrollPreferences(index), size);
+                key.Name = BetaThemes[i].Id;
+            }
+        }
+
+        private void EffectChoices(Control page, int x, int y, int stride, int width, int height)
+        {
+            (string Id, string Caption)[] effects = [("gloom_filter", "阴沉"), ("vignette_pulse", "心跳"),
+                ("blood_splash", "冲击"), ("screen_shake", "震屏"), ("clear", "清空演出")];
+            for (int i = 0; i < effects.Length; ++i)
+            {
+                var (effect, label) = effects[i];
+                KeyButton(page, label, x + i * stride, y, width, height, () => PlayBetaEffect(effect)).Name = effect;
+            }
+        }
+
+        private void ToggleMotion()
+        {
+            _still = !_still;
+            ApplyScrollPreferences(_themeIndex);
+        }
+
+        private void CycleSpeed()
+        {
+            _rate = _rate switch { 18 => 36, 36 => 72, 72 => 0, _ => 18 };
+            if (_rate == 0) RevealPassage();
+            ApplyScrollPreferences(_themeIndex);
+        }
+
         private void BuildQuickSettings()
         {
             _quickSettings = CreateChrome(_veil, 490, 230, 940, 620, out _);
@@ -99,39 +135,18 @@ public partial class NextWorkbench
             AddLabel(_quickSettings, "阅读与外观", 32, 22, 330, 42, 26, _inkLabels);
             KeyButton(_quickSettings, "关闭", 818, 20, 90, 42, CloseOverlay);
             AddRule(_quickSettings, 32, 82, 876);
-            float stride = 876f / BetaThemes.Length;
-            float btnW = stride - 10f;
-            for (int i = 0; i < BetaThemes.Length; i++)
-            {
-                int index = i;
-                var key = KeyButton(_quickSettings, BetaThemes[i].Name, 32 + i * stride, 106, btnW, 48,
-                    () => ApplyScrollPreferences(index), 19);
-                key.Name = BetaThemes[i].Id;
-            }
+            ThemeChoices(_quickSettings, 32, 106, 876, 48, 10, 19);
             KeyButton(_quickSettings, "－", 32, 194, 55, 44, () => ChangeSize(-1));
             _quickSize = KeyButton(_quickSettings, "字号", 92, 194, 160, 44, () => ChangeSize(21 - _type));
             KeyButton(_quickSettings, "＋", 257, 194, 55, 44, () => ChangeSize(1));
-            _quickMotion = KeyButton(_quickSettings, "减少动态", 340, 194, 185, 44, () => {
-                _still = !_still; ApplyScrollPreferences(_themeIndex);
-            });
-            _quickSpeed = KeyButton(_quickSettings, "速度", 537, 194, 185, 44, () => {
-                _rate = _rate switch { 18 => 36, 36 => 72, 72 => 0, _ => 18 };
-                if (_rate == 0) RevealPassage();
-                ApplyScrollPreferences(_themeIndex);
-            });
+            _quickMotion = KeyButton(_quickSettings, "减少动态", 340, 194, 185, 44, ToggleMotion);
+            _quickSpeed = KeyButton(_quickSettings, "速度", 537, 194, 185, 44, CycleSpeed);
             KeyButton(_quickSettings, "还原阅读设置", 734, 194, 174, 44, () => {
                 _type = 21; _rate = 36; _still = _owner.ReduceMotion; ApplyScrollPreferences(0);
             });
             AddRule(_quickSettings, 32, 265, 876);
             AddLabel(_quickSettings, "舞台预览", 32, 284, 600, 32, 19, _accentLabels);
-            string[] effects = ["gloom_filter", "vignette_pulse", "blood_splash", "screen_shake", "clear"];
-            string[] titles = ["阴沉", "心跳", "冲击", "震屏", "清空演出"];
-            for (int i = 0; i < effects.Length; ++i)
-            {
-                string effect = effects[i];
-                var key = KeyButton(_quickSettings, titles[i], 32 + i * 177, 334, 166, 46, () => PlayBetaEffect(effect));
-                key.Name = effect;
-            }
+            EffectChoices(_quickSettings, 32, 334, 177, 166, 46);
             AddRule(_quickSettings, 32, 412, 876);
             ModPreviewButton(_quickSettings, 32, 446, 180, 48);
             _quickCheckpoint = KeyButton(_quickSettings, "存读档", 230, 446, 180, 48, OpenGallery);
@@ -234,6 +249,7 @@ public partial class NextWorkbench
                 ? "F6 隐私遮屏　　Tab 移动焦点" : "返回主界面后 F6 切换操作区";
             _quickKeys.Text = navigation + "　　Ctrl+F 查找选项　　Esc 收起浮层";
             ShowLayer(_quickSettings);
+            RefreshSettingsLabels();
             _quickCheckpoint.Disabled = !HasCheckpointProfile;
             _quickSize.GrabFocus();
         }

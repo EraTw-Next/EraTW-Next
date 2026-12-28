@@ -255,20 +255,28 @@ public partial class NextWorkbench
             CustomMinimumSize = new Vector2(680, 38)
         };
         controls.AddChild(_checkpointStatus);
+        return true;
+    }
 
+    private void BindCheckpointGallery()
+    {
+        // The main HUD also needs this shader. Only the visible gallery
+        // needs its own material, slot theme and button overrides.
+        _ = FactionChrome.ReliefShader;
         _checkpointPanel.VisibilityChanged += () => {
             _checkpointPress = null;
             if (!_checkpointPanel.Visible) _overlays.Closed(UiLayer.Secondary);
-            if (_checkpointPanel.Visible)
+            else
             {
+                _scroll?.StyleGallery();
                 RefreshGalleryPage();
                 RefreshSelectedSlot();
+                RenderCheckpointPanel();
             }
             if (_scroll is not { Visible: true } ui || _closing || !IsInsideTree()) return;
             ui.CancelGesture();
         };
         _checkpoints.Pressed += OpenCheckpointModal;
-        return true;
     }
 
     private void SelectGalleryPage(int page)
@@ -528,6 +536,7 @@ public partial class NextWorkbench
         bool usable = _checkpoints.Visible && !_transitioning && !_closing && _presentationFailure is null &&
             _shown is { RequestId: >= 0, Ended: false } && _playerCanSubmit;
         _checkpoints.Disabled = !usable;
+        if (!_checkpointPanel.Visible) return;
         _checkpointSlot.Editable = _checkpointAction is null;
         _readPrevious.Disabled = !usable || !_hasPrevious || _checkpointAction is not null;
         _readAutomatic.Disabled = !usable || _checkpointAction is not null;

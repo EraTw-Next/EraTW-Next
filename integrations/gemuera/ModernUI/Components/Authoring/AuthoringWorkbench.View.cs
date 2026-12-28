@@ -168,18 +168,18 @@ internal sealed partial class AuthoringWorkbench
         Resized += Arrange;
     }
 
-    internal void SetSkin(FolioSkin skin)
+    internal void SetSkin((FolioSkin Skin, Theme Theme) appearance)
     {
-        if (_skin == skin) return;
+        var (skin, theme) = appearance;
+        if (Theme == theme) return;
         _skin = skin;
-        var heading = FolioSkin.Heading();
-        Theme = skin.Create(FolioSkin.Body(), heading);
+        Theme = theme;
         Color paper = skin.Solid, ink = skin.Ink, gold = skin.Gold;
         Color selected = paper.Lerp(skin.Accent, .38f);
         _foundation.BgColor = paper;
         _library.AddThemeStyleboxOverride("panel", skin.Plate(skin.Raised, skin.Line, 1, 9, 9));
         _service.AddThemeStyleboxOverride("normal", skin.Plate(skin.Raised, skin.Line, 1, 8, 3));
-        _preview.AddThemeFontOverride("font", heading);
+        _preview.AddThemeFontOverride("font", theme.GetFont("font", "FolioTitle"));
         var plate = skin.Plate(paper.Lerp(skin.Shade, .35f), skin.Line, 1, 8, 5);
         foreach (var field in new Control[] { _path, _filter, _find, _editor, _preview, _details })
         {

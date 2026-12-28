@@ -242,5 +242,8 @@ public partial class NextWorkbench
         _title = null;
         _boot.Leave();
         SyncPanelInput();
+        // The first prompt may already be mounted while the title still
+        // owns input. Give it focus only after the handoff to a live wait.
+        FocusCurrentWait();
     }
 }

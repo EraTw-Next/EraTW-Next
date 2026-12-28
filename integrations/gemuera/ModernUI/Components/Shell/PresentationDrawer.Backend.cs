@@ -9,21 +9,31 @@ namespace EraTW.Next.GEmuera;
 internal sealed partial class PresentationDrawer
 {
     private IBackendSettingsBridge? _backend;
+    private readonly Action?[] _buildRows = new Action?[SettingsPages.Titles.Length];
     private event Action<int>? SyncBackend;
 
     internal void BindBackend(IBackendSettingsBridge backend, Func<long> reclaimable, Func<bool> clearIdle)
     {
         _backend = backend;
-        var groups = new Dictionary<(int Page, string Group), VBoxContainer>();
-        foreach (var item in backend.Items)
+        _skinSetting = backend.Items.FirstOrDefault(item => item.Id == "ScrollTheme");
+        // Read the real preferences at startup, but don't build device selectors
+        // or subscribe their timers until their category is first opened.
+        foreach (var page in backend.Items.Where(i => i.Id != "ScrollTheme").GroupBy(i => i.Page))
+            _buildRows[page.Key] = () => BuildBackendRows(backend, page);
+        _buildRows[4] += () => BuildCleanup(reclaimable, clearIdle);
+    }
+
+    private void BuildBackendRows(IBackendSettingsBridge backend, IEnumerable<BackendSetting> items)
+    {
+        foreach (var group in items.GroupBy(i => i.Group))
         {
-            if (item.Id == "ScrollTheme") { _skinSetting = item; continue; }
-            var key = (item.Page, item.Group);
-            if (!groups.TryGetValue(key, out var card))
-            {
-                var entries = backend.Items.Where(i => i.Page == item.Page && i.Group == item.Group).ToArray();
-                groups[key] = card = BackendCard(item, entries);
-            }
+            var entries = group.ToArray();
+            var card = BackendCard(entries[0], entries);
+            foreach (var item in entries) BuildRow(card, item);
+        }
+
+        void BuildRow(VBoxContainer card, BackendSetting item)
+        {
             string note = item.Timing switch
             {
                 BackendTiming.Restart => "重启生效 · ",
@@ -149,6 +159,10 @@ internal sealed partial class PresentationDrawer
                 SyncBackend += page => { if (item.Page == page) label.Text = item.Value; };
             }
         }
+    }
+
+    private void BuildCleanup(Func<long> reclaimable, Func<bool> clearIdle)
+    {
         void ConfirmCleanup()
         {
             int request = _positionRequest;
@@ -169,8 +183,6 @@ internal sealed partial class PresentationDrawer
             if (page == 4)
                 UiButtons.Availability(remove, reclaimable() > 0, "释放闲置的背景图像与纹理", "没有闲置背景，或正在加载");
         };
-        Fit?.Invoke(_compact == true);
-        UseTreeOrder();
     }
 
     private VBoxContainer BackendCard(BackendSetting first, BackendSetting[] entries)

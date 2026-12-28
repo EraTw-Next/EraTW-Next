@@ -70,13 +70,12 @@ internal sealed partial class CommandSheet : CanvasLayer
         _back.CustomMinimumSize = new(104,39);
     }
 
-    private string? _themeId;
-    internal void SetSkin(FolioSkin skin)
+    internal void SetSkin((FolioSkin Skin, Theme Theme) appearance)
     {
-        if (_themeId == skin.Id) return;
-        _themeId = skin.Id;
+        var (skin, theme) = appearance;
+        if (_panel.Theme == theme) return;
         _veil.Color = new Color(skin.Shade, .76f);
-        _panel.Theme = skin.Create(FolioSkin.Body(), FolioSkin.Heading());
+        _panel.Theme = theme;
         _panel.AddThemeStyleboxOverride("panel", skin.Plate(skin.Solid, skin.Gold, 1, 24, 19));
     }
 

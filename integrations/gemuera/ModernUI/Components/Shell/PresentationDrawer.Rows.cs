@@ -39,6 +39,12 @@ internal sealed partial class PresentationDrawer
         return label;
     }
 
+    private void FitRow(Action<bool> layout)
+    {
+        Fit += layout;
+        if (_compact is bool small) layout(small);
+    }
+
     private VBoxContainer Card(int page, string caption, string? id = null)
     {
         var panel = new PanelContainer();
@@ -52,12 +58,12 @@ internal sealed partial class PresentationDrawer
         title.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         heading.AddChild(title);
         Rule(heading);
-        Fit += small =>
+        FitRow(small =>
         {
             style.ContentMarginLeft = style.ContentMarginRight = small ? 5 : 10;
             style.ContentMarginTop = style.ContentMarginBottom = small ? 5 : 8;
             list.AddThemeConstantOverride("separation", small ? 6 : 10);
-        };
+        });
         return list;
     }
 
@@ -82,11 +88,11 @@ internal sealed partial class PresentationDrawer
             description.Text = limited ? "受限 · " + reason : note;
             description.ThemeTypeVariation = limited ? "FolioValue" : "FolioNote";
         };
-        Fit += small =>
+        FitRow(small =>
         {
             label.AddThemeFontSizeOverride("font_size", small ? 16 : 18);
             description.AddThemeFontSizeOverride("font_size", small ? 13 : 15);
-        };
+        });
         return row;
     }
 
@@ -107,7 +113,7 @@ internal sealed partial class PresentationDrawer
             MouseDefaultCursorShape = Control.CursorShape.PointingHand };
         if (!toggle) button.ThemeTypeVariation = "FolioQuiet";
         button.FocusExited += () => { if (_padAccept?.Owner == button) _padAccept = null; };
-        Fit += small => button.AddThemeFontSizeOverride("font_size", small ? 15 : 17);
+        FitRow(small => button.AddThemeFontSizeOverride("font_size", small ? 15 : 17));
         button.Pressed += () =>
         {
             if (ReadyToChange(button)) apply();

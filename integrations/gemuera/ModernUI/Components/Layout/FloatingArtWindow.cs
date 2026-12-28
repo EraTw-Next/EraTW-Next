@@ -69,6 +69,14 @@ internal sealed partial class FloatingArtWindow : Control
         _scroll.OffsetTop = 42;
         _scroll.OffsetRight = _scroll.OffsetBottom = -9;
         _scroll.FocusMode = _scroll.GetHScrollBar().FocusMode = _scroll.GetVScrollBar().FocusMode = FocusModeEnum.None;
+        Content.AddThemeConstantOverride("line_spacing", 0);
+        Content.AddThemeColorOverride("font_color", new Color("f5e6cc"));
+        _scroll.AddChild(Content);
+        VisibilityChanged += () => { if (!IsVisibleInTree()) CancelDrag(); };
+    }
+
+    private void FitTypeface()
+    {
         var mono = new SystemFont {
             FontNames = ["Sarasa Mono SC", "Noto Sans Mono CJK SC", "Consolas", "MS Gothic", "monospace"] };
         // Character art needs contiguous rows. CJK fallback fonts can have
@@ -78,10 +86,6 @@ internal sealed partial class FloatingArtWindow : Control
         while (pixels > 12 && Math.Ceiling(mono.GetHeight(pixels)) * 17 > 369) --pixels;
         Content.AddThemeFontOverride("font", mono);
         Content.AddThemeFontSizeOverride("font_size", pixels);
-        Content.AddThemeConstantOverride("line_spacing", 0);
-        Content.AddThemeColorOverride("font_color", new Color("f5e6cc"));
-        _scroll.AddChild(Content);
-        VisibilityChanged += () => { if (!IsVisibleInTree()) CancelDrag(); };
     }
 
     private Button ActionButton(string name, string text, string tip, int width)
@@ -118,6 +122,7 @@ internal sealed partial class FloatingArtWindow : Control
     public void SetPresented(bool visible)
     {
         if (_presented == visible) return;
+        if (visible && !Content.HasThemeFontOverride("font")) FitTypeface();
         _presented = visible;
         Reflow();
     }
