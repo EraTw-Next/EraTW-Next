@@ -21,7 +21,7 @@ public partial class NextWorkbench
             _intentKey.Position = _answerToggle.Position;
             _revealText.Text = _revealText.AccessibilityName = "显文";
             _revealText.TooltipText = "立即显示本页余文";
-            _historyKey.TooltipText = "回顾历史正文";
+            _historyKey.TooltipText = "正文上滚或按 Page Up 回顾 · Esc 返回";
             _hideTextKey.TooltipText = "暂时隐藏正文";
             _allActions.TooltipText = "切换行动面板或返回当前选项";
             _playerKey.TooltipText = "玩家档案";

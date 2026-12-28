@@ -239,6 +239,12 @@ public partial class NextWorkbench
     private void RouteHistoryInput(InputEvent @event)
     {
         var viewport = GetViewport();
+        if (_playerHistory && viewport.GuiGetFocusOwner() is Button button &&
+            _historyPanel.IsAncestorOf(button) && _shortcuts.RouteLocalButton(@event, button))
+        {
+            viewport.SetInputAsHandled();
+            return;
+        }
         if (IsReadingPanelCancel(@event))
         {
             if (!@event.IsEcho())

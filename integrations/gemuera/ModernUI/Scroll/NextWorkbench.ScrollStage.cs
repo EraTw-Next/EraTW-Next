@@ -150,7 +150,8 @@ public partial class NextWorkbench
 
         private void History()
         {
-            if (!_owner.ScrollReady()) return;
+            if (!_owner.ScrollReady() || _frame.TimeoutMs > 0 || !_reading.Visible) return;
+            PauseDisplay();
             CancelGesture();
             CancelBetaAdvice();
             _owner.ShowHistoryPage(_owner._historyPaths.Count - 1, returnFocus: this);

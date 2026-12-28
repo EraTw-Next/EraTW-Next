@@ -15,6 +15,20 @@ internal static class UiButtons
         return true;
     }
 
+    // Only for a locally owned, unmapped A button. The surface can reject
+    // an unreadable row on either edge, without carrying a press to another.
+    internal static bool ReleasedOn(InputEventJoypadButton pad, Button target,
+        ref (Button Owner, int Device)? press, bool ready = true)
+    {
+        var held = press;
+        press = null;
+        if (!ready || pad.IsCanceled() || target.Disabled || !target.HasFocus() ||
+            !target.IsVisibleInTree() || target.IsQueuedForDeletion()) return false;
+        if (!pad.Pressed) return held == (target, pad.Device);
+        press = (target, pad.Device);
+        return false;
+    }
+
     public static StyleBoxFlat Box(string fill, string stroke, int x = 10, int y = 5, int radius = 7, int width = 1)
     {
         var box = new StyleBoxFlat { BgColor = new Color(fill), BorderColor = new Color(stroke),

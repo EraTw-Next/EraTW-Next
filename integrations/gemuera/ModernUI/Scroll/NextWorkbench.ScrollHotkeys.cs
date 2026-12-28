@@ -35,6 +35,13 @@ public partial class NextWorkbench
             }
             if (_frame.TimeoutMs > 0 || !_reading.Visible) return false;
 
+            if (key.Keycode == Key.Pageup && !key.CtrlPressed && !key.ShiftPressed &&
+                (focus == this || focus == Passage || focus == _historyKey) && !ReadingNavigationBlocked)
+            {
+                if (key.Pressed && !key.Echo) History();
+                return true;
+            }
+
             if (key.CtrlPressed)
             {
                 if (key.ShiftPressed || key.Keycode != Key.F || !_answerToggle.IsVisibleInTree()) return false;

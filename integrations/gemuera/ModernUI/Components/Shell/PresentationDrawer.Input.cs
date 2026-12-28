@@ -111,11 +111,8 @@ internal sealed partial class PresentationDrawer
             owner is Button focused && _panel.IsAncestorOf(focused) && _order.Contains(focused))
         {
             viewport.SetInputAsHandled();
-            var held = _padAccept;
-            _padAccept = null;
-            if (pad.IsCanceled() || focused.Disabled || !ReadyToChange(focused)) return;
-            if (pad.Pressed) _padAccept = (focused, pad.Device);
-            else if (held == (focused, pad.Device)) focused.EmitSignal(BaseButton.SignalName.Pressed);
+            if (UiButtons.ReleasedOn(pad, focused, ref _padAccept, ReadyToChange(focused)))
+                focused.EmitSignal(BaseButton.SignalName.Pressed);
             return;
         }
         if (input is not InputEventKey key)

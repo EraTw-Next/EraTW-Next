@@ -20,8 +20,9 @@ public partial class NextWorkbench
             _owner._playerInfo.Dialog.Visible || _owner._targetInfo.Dialog.Visible;
         internal bool BetaBlocked => _veil.Visible || ReadingInputBlocked;
         private bool ScrollModal => _veil.Visible && _settings.Visible && _settingIndex >= 4;
-        private bool ReadingInputBlocked => OutsideDialog || ScrollModal || _question is not null || _readingNotice || _intent.Visible ||
-            _notice.Visible || _displayPaused && _displayWait.HasValue ||
+        private bool ReadingInputBlocked => ReadingNavigationBlocked || _displayPaused && _displayWait.HasValue;
+        private bool ReadingNavigationBlocked => OutsideDialog || ScrollModal || _question is not null || _readingNotice || _intent.Visible ||
+            _notice.Visible ||
             _answer.HasFocus() || DialogueInput.HasFocus() || _answer.HasImeText() || DialogueInput.HasImeText();
         internal bool BetaAutoEnabled { get; private set; }
         internal bool BetaAutoPaused => BetaBlocked || !_owner.ScrollReady() || !_reading.Visible;
@@ -320,7 +321,8 @@ public partial class NextWorkbench
             // FocusEntered runs before ButtonDown. Identify the event that
             // moved focus even when the global mouse snapshot is already up.
             _answerPointerDown = input is InputEventMouseButton { Pressed: true } press ? press.ButtonIndex : null;
-            if (input is InputEventMouseButton { Pressed: true } or InputEventKey { Pressed: true })
+            if (input is InputEventMouseButton { Pressed: true } or InputEventKey { Pressed: true } or
+                InputEventJoypadButton { Pressed: true })
                 PauseDisplay();
             if (!IsVisibleInTree() || OutsideDialog) return false;
             if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true, DoubleClick: true } &&
@@ -334,6 +336,8 @@ public partial class NextWorkbench
             var focus = GetViewport().GuiGetFocusOwner();
             if (RouteModernHud(input, focus)) return true;
             if (browse) return false;
+            if (!_veil.Visible && !ReadingNavigationBlocked && focus is Button tool &&
+                _playbackKeys.Contains(tool) && _owner._shortcuts.RouteLocalButton(input, tool)) return true;
             if (focus is not null && _settings.IsVisibleInTree() && _settings.IsAncestorOf(focus) && input is InputEventKey shortcut)
             {
                 if (focus is LineEdit editor &&

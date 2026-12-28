@@ -14,6 +14,7 @@ internal sealed partial class HotkeyLayer : Node
     private Func<Control?, InputEvent, HotkeyFocus> _context = null!;
     private Func<Control?, int> _index = null!;
     private (Key Key, BaseButton Button)? _accept;
+    private (Button Owner, int Device)? _localAccept;
     private readonly FocusedButtonPress _press = new();
     private event Action? CancelChildPress;
     private readonly HashSet<Key> _privacyDown = [];
@@ -66,6 +67,7 @@ internal sealed partial class HotkeyLayer : Node
 
     private void OnFocusChanged(Control owner)
     {
+        _localAccept = null;
         // Tab, controller navigation and direct focus transfers supersede
         // numeric input. Moving focus for a new digit must keep its prefix.
         if (!_selectingPreview && (_router.PreviewIndex >= 0 || _router.Digits.Length > 0))
@@ -162,8 +164,20 @@ internal sealed partial class HotkeyLayer : Node
     internal void CancelHeldButton()
     {
         _accept = null;
+        _localAccept = null;
         _press.Cancel();
         CancelChildPress?.Invoke();
+    }
+
+    // The caller limits this to local reading tools. Native choices and
+    // toggles must keep their own press, release and permission checks.
+    internal bool RouteLocalButton(InputEvent input, Button target)
+    {
+        if (Covered || target.ToggleMode || input is not InputEventJoypadButton pad ||
+            !UiButtons.LocalPadAccept(pad)) return false;
+        if (UiButtons.ReleasedOn(pad, target, ref _localAccept))
+            target.EmitSignal(BaseButton.SignalName.Pressed);
+        return true;
     }
 
     public override void _Input(InputEvent input)
@@ -173,6 +187,8 @@ internal sealed partial class HotkeyLayer : Node
 
     private bool Handle(InputEvent input, Viewport? child = null)
     {
+        if (input is InputEventKey { Pressed: true } or InputEventMouseButton { Pressed: true })
+            _localAccept = null;
         if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
             CancelPreview?.Invoke();
         bool dialog = child != null;

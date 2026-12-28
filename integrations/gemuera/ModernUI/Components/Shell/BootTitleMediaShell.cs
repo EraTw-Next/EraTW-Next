@@ -12,7 +12,7 @@ internal sealed partial class BootTitleMediaShell : Control
     private readonly LoadingLandscape _landscape = new();
     private readonly TitleNavigation _menu = new();
     private readonly Button _status = new(), _skip = new(), _settings = new(), _exit = new() { Name = "BootExit", Visible = false };
-    private int? _diagnosticsPad;
+    private (Button Owner, int Device)? _diagnosticsPad;
     private readonly Button _diagnostics = new() { Name = "BootDiagnostics", Visible = false, Text = "运行诊断" };
     private readonly ColorRect _pulse = new() { Color = new Color("e5b97b"), MouseFilter = MouseFilterEnum.Ignore };
     private readonly ColorRect _shade = new() { MouseFilter = MouseFilterEnum.Ignore };
@@ -332,11 +332,8 @@ internal sealed partial class BootTitleMediaShell : Control
             if (input is InputEventJoypadButton pad && UiButtons.LocalPadAccept(pad))
             {
                 GetViewport().SetInputAsHandled();
-                var held = _diagnosticsPad;
-                _diagnosticsPad = null;
-                if (!_diagnostics.HasFocus() || pad.IsCanceled()) return;
-                if (pad.Pressed) _diagnosticsPad = pad.Device;
-                else if (held == pad.Device) DiagnosticsRequested?.Invoke();
+                if (UiButtons.ReleasedOn(pad, _diagnostics, ref _diagnosticsPad))
+                    _diagnostics.EmitSignal(BaseButton.SignalName.Pressed);
                 return;
             }
             // Only the recovery control may receive activation on this screen.

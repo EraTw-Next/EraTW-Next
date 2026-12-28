@@ -23,15 +23,15 @@ public partial class NextWorkbench
         private bool _manualAnswerExpanded;
         private (Key Key, NativeFrame Frame, string Query)? _lookupPress;
         private string _original = "", _localWords = "", _storyMode = "", _storyHint = "";
-        private NativeFrame? _armed;
+        private readonly record struct PagePress(Control Surface, NativeFrame? Frame,
+            Key? Key = null, (int Device, JoyButton Button)? Pad = null, Vector2 Origin = default);
+        private PagePress? _armed;
+        private float _wheelTravel;
         private (NativeFrame Frame, string Text)? _answerPress;
         private Control _answerRow = null!;
         private NativeInputAccess? _pressedAccess;
         private bool _answeredPrompt;
-        private Control? _pressedPage;
-        private Vector2 _down;
         private const float PageDragThreshold = 7;
-        private Key? _advanceKey;
 
         private void BuildReading()
         {
@@ -48,7 +48,7 @@ public partial class NextWorkbench
             FocusExited += CancelPagePress;
             Passage.GuiInput += e => {
                 if (e is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.WheelDown or MouseButton.WheelUp }
-                    or InputEventKey or InputEventMouseMotion) RoutePage(e, Passage);
+                    or InputEventKey or InputEventJoypadButton or InputEventMouseMotion) RoutePage(e, Passage);
             };
             _mode = AddLabel(_reading, "", 618, 238, 448, 36, 17, _accentLabels, true);
             _hint = AddLabel(_reading, "", 1230, 238, 479, 36, 17, _mutedLabels, true, HorizontalAlignment.Right);
@@ -364,7 +364,7 @@ public partial class NextWorkbench
             if (_frame.TimeoutMs > 0 && NextBridge.Latest is { AuthorShowsTimer: true } live &&
                 SameBetaWait(_frame, live)) _storyMode += "  ·  限时";
             _storyHint = Menu ? _options.Count > 0 ? PaperMenu ? "点选行动" : "请选择" : "填写后点提交" :
-                "点击或回车翻页     上滚回顾";
+                "回车或下滚继续 · 上滚或 PgUp 回顾";
             if (_frame.InputType == "Void") { _storyMode = "播放中"; _storyHint = ""; }
             SyncAnswerBarVisibility();
             DisplayPassage();
@@ -397,8 +397,7 @@ public partial class NextWorkbench
         internal void CancelPagePress()
         {
             _armed = null;
-            _pressedPage = null;
-            _advanceKey = null;
+            _wheelTravel = 0;
         }
 
         internal void CancelGesture(bool renewSide = false)
@@ -662,6 +661,36 @@ public partial class NextWorkbench
 
         public override void _GuiInput(InputEvent e) => RoutePage(e, this);
 
+        private bool ScrollPage(InputEventMouseButton wheel)
+        {
+            // A wheel burst while holding confirm cancels the whole stroke.
+            // Keep its identity until release so inertia cannot turn the page.
+            if (_armed is { } held)
+            {
+                _armed = held with { Frame = null };
+                return true;
+            }
+            bool up = wheel.ButtonIndex == MouseButton.WheelUp;
+            // A long menu or a timed prompt can still scroll its own text.
+            if (wheel.Canceled || wheel.CtrlPressed || wheel.AltPressed || wheel.MetaPressed || wheel.ShiftPressed ||
+                !_reading.Visible || _veil.Visible || ReadingNavigationBlocked || !_owner.ScrollReady() ||
+                (up ? _frame.TimeoutMs > 0 : Menu || ReadingInputBlocked))
+            {
+                _wheelTravel = 0;
+                return false;
+            }
+            // A discrete notch is one action. High-resolution devices may
+            // deliver it in fractions. Never carry credit across a reversal.
+            if (_wheelTravel != 0 && (_wheelTravel > 0) != up) _wheelTravel = 0;
+            float distance = wheel.Factor > 0 ? wheel.Factor : 1;
+            _wheelTravel += up ? distance : -distance;
+            if (Math.Abs(_wheelTravel) < 1) return true;
+            _wheelTravel = 0;
+            if (up) History();
+            else TurnPage();
+            return true;
+        }
+
         private void RoutePage(InputEvent e, Control surface)
         {
             // A trip outside the drag radius cancels the entire click, even
@@ -669,72 +698,54 @@ public partial class NextWorkbench
             var bounds = new Rect2(Vector2.Zero, surface.Size);
             if (e is InputEventMouseMotion move)
             {
-                if (_pressedPage == surface && (!bounds.HasPoint(move.Position) ||
-                    _down.DistanceTo(move.Position) >= PageDragThreshold)) CancelPagePress();
+                if (_armed is { Key: null, Pad: null } held && held.Surface == surface &&
+                    (!bounds.HasPoint(move.Position) || held.Origin.DistanceTo(move.Position) >= PageDragThreshold))
+                    CancelPagePress();
                 return;
             }
-            if (e is InputEventMouseButton { ButtonIndex: not MouseButton.Left, Pressed: true } other)
+            if (e is InputEventMouseButton { ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown } wheel &&
+                bounds.HasPoint(wheel.Position))
             {
-                bool interrupted = _pressedPage != null;
-                CancelPagePress();
-                if (interrupted || other.CtrlPressed) return;
-            }
-            // An upward notch on the reading surface opens the log, not the previous page.
-            // Scroll containers in panels own their own input.
-            if (e is InputEventMouseButton { ButtonIndex: MouseButton.WheelUp, Pressed: true } up &&
-                bounds.HasPoint(up.Position) &&
-                _owner.ScrollReady() && _frame.TimeoutMs <= 0 && _question is null && !BetaBlocked)
-            {
-                History();
-                surface.AcceptEvent();
+                if (wheel.Pressed && ScrollPage(wheel)) surface.AcceptEvent();
                 return;
             }
             bool passageClick = surface == Passage && e is InputEventMouseButton { ButtonIndex: MouseButton.Left };
             if (!_owner.ScrollReady() || Menu || ReadingInputBlocked || !_reading.Visible ||
                 _veil.Visible && !passageClick) { CancelPagePress(); return; }
+            PagePress stroke;
             if (e is InputEventKey key && surface.HasFocus() && !key.Echo &&
                 (key.Keycode is Key.Space or Key.Enter or Key.KpEnter ||
                  _frame.InputType == "AnyKey" && (key.Pressed ? key.Unicode >= 32 && !key.CtrlPressed && !key.AltPressed
-                     : key.Keycode == _advanceKey)))
+                     : key.Keycode == _armed?.Key)))
+                stroke = new(surface, _frame, Key: key.Keycode);
+            else if (e is InputEventJoypadButton pad && surface.HasFocus() &&
+                (pad.IsAction("ui_accept", true) || UiButtons.LocalPadAccept(pad)))
+                stroke = new(surface, _frame, Pad: (pad.Device, pad.ButtonIndex));
+            else if (e is InputEventMouseButton m)
             {
-                if (key.Pressed) { _pressedPage = null; _armed = _frame; _advanceKey = key.Keycode; }
-                else { bool valid = _advanceKey == key.Keycode && ReferenceEquals(_armed, _frame); CancelPagePress(); if (valid) TurnPage(); }
-                surface.AcceptEvent(); return;
-            }
-            if (e is not InputEventMouseButton m) return;
-            if (!bounds.HasPoint(m.Position)) { CancelPagePress(); return; }
-            if (m is { ButtonIndex: MouseButton.WheelDown, Pressed: true })
-            {
-                CancelPagePress();
-                TurnPage();
-                surface.AcceptEvent();
-                return;
-            }
-            else if (m.ButtonIndex == MouseButton.Left)
-            {
-                if (m.Canceled || m.DoubleClick || m.CtrlPressed || m.AltPressed || m.ShiftPressed ||
-                    m.MetaPressed || Passage.GetSelectionFrom() >= 0)
+                if (m.ButtonIndex != MouseButton.Left || !bounds.HasPoint(m.Position) || m.DoubleClick ||
+                    m.CtrlPressed || m.AltPressed || m.ShiftPressed || m.MetaPressed || Passage.GetSelectionFrom() >= 0)
                 {
                     CancelPagePress();
                     return;
                 }
-                if (m.Pressed)
-                {
-                    surface.GrabFocus();
-                    _pressedPage = surface;
-                    _advanceKey = null;
-                    _down = m.Position;
-                    _armed = _frame;
-                }
-                else
-                {
-                    bool valid = _pressedPage == surface && ReferenceEquals(_armed, _frame) &&
-                        _down.DistanceTo(m.Position) < PageDragThreshold;
-                    CancelPagePress();
-                    if (valid) TurnPage(passageClick);
-                }
+                if (m.Pressed) surface.GrabFocus();
+                stroke = new(surface, _frame, Origin: m.Position);
             }
-            if (surface == this) AcceptEvent();
+            else return;
+            if (!passageClick) surface.AcceptEvent();
+            var press = _armed;
+            CancelPagePress();
+            if (e.IsCanceled()) return;
+            if (e.IsPressed())
+            {
+                if (press == null) _armed = stroke;
+                return;
+            }
+            if (press is { } start && start.Surface == surface && ReferenceEquals(start.Frame, _frame) &&
+                start.Key == stroke.Key && start.Pad == stroke.Pad &&
+                start.Origin.DistanceTo(stroke.Origin) < PageDragThreshold)
+                TurnPage(passageClick);
         }
     }
 }

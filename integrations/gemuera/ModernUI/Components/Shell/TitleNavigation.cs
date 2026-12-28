@@ -23,7 +23,7 @@ internal sealed partial class TitleNavigation : Control
     public event Action? SettingsRequested, AuthorRequested, SystemRequested, SkipRequested;
     private long _revision = -1;
     private Button? _held;
-    private (Button Key, int Device)? _localAccept;
+    private (Button Owner, int Device)? _localAccept;
     private int _selected;
     private bool _suspended;
     public event Action<long, string>? Chosen;
@@ -186,12 +186,8 @@ internal sealed partial class TitleNavigation : Control
         }
         if (input is InputEventJoypadButton pad && UiButtons.LocalPadAccept(pad))
         {
-            var held = _localAccept;
-            _localAccept = null;
-            if (pad.IsCanceled() || current.Disabled || !current.IsVisibleInTree() ||
-                _selected < _options && !ChoiceVisibility.EnsureReadable(_port, current)) return true;
-            if (pad.Pressed) _localAccept = (current, pad.Device);
-            else if (held == (current, pad.Device))
+            if (UiButtons.ReleasedOn(pad, current, ref _localAccept,
+                _selected >= _options || ChoiceVisibility.EnsureReadable(_port, current)))
             {
                 // Reuse the button's bound revision and value. Tools have
                 // their own local handlers and never select a native choice.
