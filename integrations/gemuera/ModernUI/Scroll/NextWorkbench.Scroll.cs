@@ -310,7 +310,6 @@ public partial class NextWorkbench
         {
             var b = new Button
             {
-                Text = label,
                 ClipText = true,
                 Alignment = align,
                 MouseDefaultCursorShape = CursorShape.PointingHand,
@@ -318,6 +317,8 @@ public partial class NextWorkbench
             };
             b.AddThemeFontOverride("font", _sans);
             b.AddThemeFontSizeOverride("font_size", Math.Max(12, size - 2));
+            // Do not shape CJK captions against the engine's default font first.
+            b.Text = label;
             b.Pressed += action;
             return At(parent, b, x, y, w, h);
         }

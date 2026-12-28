@@ -248,7 +248,7 @@ public partial class NextWorkbench
                     string offered = frame.Choices[i].Value;
                     if (offered != value && !(numeric && frame.InputType != "StrValue" &&
                         long.TryParse(offered, out long n) && n == integer)) continue;
-                    if (match >= 0 || _confirmButtons[i].Disabled)
+                    if (match >= 0 || _answerKeys[i].Disabled)
                     {
                         _confirmTitle.Text = "这项答案无法确认，请重新选择";
                         _answer.GrabFocus();
@@ -258,7 +258,7 @@ public partial class NextWorkbench
                 }
                 if (match >= 0)
                 {
-                    _confirmButtons[match].GrabFocus();
+                    _answerKeys[match].GrabFocus();
                     _confirmTitle.Text = "请点选对应答案";
                     return;
                 }
@@ -451,7 +451,7 @@ public partial class NextWorkbench
             if (_question is { } prompt && (ReferenceEquals(prompt, frame) || KeyOf(prompt).SameDecision(KeyOf(frame))))
             {
                 _answer.Editable = false;
-                foreach (var answer in _confirmButtons) answer.Disabled = true;
+                foreach (var answer in _answerKeys) answer.Disabled = true;
                 _confirmTitle.Text = "等待回应…";
                 _confirmTitle.GrabFocus();
             }

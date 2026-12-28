@@ -35,7 +35,7 @@ public partial class NextWorkbench
             {
                 if (_frame is null) return 0;
                 if (_question is not null && _confirm.IsVisibleInTree())
-                    return _frame.Choices.Length - _confirmButtons.Count(key =>
+                    return _frame.Choices.Length - _answerKeys.Count(key =>
                         key.HasMeta("native_index") && key.IsVisibleInTree() && !key.Disabled &&
                         key.GetSignalConnectionList(BaseButton.SignalName.Pressed).Count > 0);
                 bool Wired(Button key) => !key.Disabled && !key.IsQueuedForDeletion() &&

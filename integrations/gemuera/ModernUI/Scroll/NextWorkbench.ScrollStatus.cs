@@ -68,13 +68,30 @@ public partial class NextWorkbench
         private Button _historyKey = null!, _logKey = null!, _settingsKey = null!, _artKey = null!, _hideTextKey = null!;
         private RichTextLabel _systemBody = null!, _rolePromptBody = null!;
         private RichTextLabel _confirmBody => _interactionPrompt.Visible ? _rolePromptBody : _systemBody;
-        private readonly List<Button> _confirmButtons = [];
+        // One scrollable grid in native order. Painting, hit testing and
+        // keyboard activation share the current range and its header tools.
+        // Source indices never become page-relative slot numbers.
+        private readonly List<Button> _answerKeys = [];
+        private readonly record struct AnswerPage(List<Button> Keys, int Start, int Capacity, int Total)
+            : IEnumerable<Button>
+        {
+            public int End => Math.Min(Total, Start + Capacity);
+            public bool Includes(int index) => index >= Start && index < End;
+            public Button this[int index] => Includes(index) ? Keys[index] :
+                throw new ArgumentOutOfRangeException(nameof(index));
+            public IEnumerator<Button> GetEnumerator()
+            {
+                for (int i = Start; i < End; ++i) yield return Keys[i];
+                for (int i = Total; i < Keys.Count; ++i) yield return Keys[i];
+            }
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+        private AnswerPage _confirmButtons => new(_answerKeys, _answerStart, _answerCapacity, _question?.Choices.Length ?? 0);
         private Control _answers = null!, _interactionPrompt = null!;
         private Button? _pressedAnswer;
         private MouseButton? _answerPointerDown;
-        private int _answerStart, _answerCapacity, _revealedAnswer = -1;
+        private int _answerStart, _answerCapacity, _answerColumns, _revealedAnswer = -1;
         private string _questionText = "", _questionHeading = "", _answerBody = "";
-        private double _questionOffset;
         private Control _baseEdit = null!;
         private readonly Label[] _baseText = new Label[2];
         private readonly ColorRect[] _baseBars = new ColorRect[2];
@@ -614,27 +631,39 @@ public partial class NextWorkbench
         internal void RefreshAnswerIcon(NativeFrame frame, int index)
         {
             if (!ReferenceEquals(frame, _question) || !ReferenceEquals(frame, _owner._shown) ||
-                _submittedChoice is not null || (uint)index >= (uint)_confirmButtons.Count ||
+                _submittedChoice is not null || (uint)index >= (uint)frame.Choices.Length ||
                 (uint)index >= (uint)_owner._answerIcons.Length || _owner._answerIcons[index] is not { } normal) return;
-            var key = _confirmButtons[index];
+            // Focus can change before the grid scrolls to the target's row.
+            var key = _answerKeys[index];
             key.Icon = !key.Disabled && (key.HasFocus() || key.IsHovered()) &&
                 _owner._answerFocus[index] is { } focus ? focus : normal;
         }
 
-        internal void ShowReadyIcon(NativeFrame frame, int index, Texture2D icon)
+        internal void ShowReadyIcon(NativeFrame frame, int index, Texture2D icon) =>
+            ShowReadyIcons(frame, [(index, icon)]);
+
+        internal void ShowReadyIcons(NativeFrame frame, List<(int Index, Texture2D Icon)> ready)
         {
-            if (!ReferenceEquals(frame, _question) || _submittedChoice is not null ||
-                (uint)index >= (uint)_confirmButtons.Count) return;
-            var key = _confirmButtons[index];
-            key.Icon = icon;
-            bool wasDisabled = key.Disabled;
-            key.Disabled = frame.Choices.Count(c => c.Value == frame.Choices[index].Value) != 1 ||
-                !CardTargetAllowed(frame, index);
-            RefreshAnswerIcon(frame, index);
-            LayoutAnswers(_answerStart, retainReading: true);
-            if (!ReferenceEquals(_owner._choiceBinding, frame)) return;
-            if (wasDisabled != key.Disabled)
-                _owner._hotkeys.RefreshChoices(ShortcutValues(frame), _answerStart);
+            if (!ReferenceEquals(frame, _question) || _submittedChoice is not null) return;
+            bool currentPage = false, changed = false;
+            foreach (var (index, icon) in ready)
+            {
+                if ((uint)index >= (uint)frame.Choices.Length) continue;
+                var key = _answerKeys[index];
+                bool wasDisabled = key.Disabled;
+                key.Disabled = frame.Choices.Count(c => c.Value == frame.Choices[index].Value) != 1 ||
+                    !CardTargetAllowed(frame, index);
+                key.Icon = icon;
+                changed |= wasDisabled != key.Disabled;
+                if (!_confirmButtons.Includes(index)) continue;
+                RefreshAnswerIcon(frame, index);
+                currentPage = true;
+            }
+            // A sprite's height is reserved in advance. Loading an unrelated
+            // image must never cancel a press or disturb the current page.
+            if (currentPage) UpdateAnswerText(frame, keepPosition: true);
+            if (!changed || !ReferenceEquals(_owner._choiceBinding, frame)) return;
+            _owner._hotkeys.RefreshChoices(ShortcutValues(frame), _answerStart);
             if (_owner._hotkeys.Digits.Length > 0)
                 _owner._shortcuts.RefreshPreview();
         }
@@ -765,8 +794,8 @@ public partial class NextWorkbench
                 key.HasMeta("native_index") && _answers.IsAncestorOf(key))
             {
                 int next = key.GetMeta("native_index").AsInt32() + delta;
-                while ((uint)next < (uint)_question.Choices.Length && _confirmButtons[next].Disabled) next += delta;
-                if ((uint)next < (uint)_question.Choices.Length) _confirmButtons[next].GrabFocus();
+                while ((uint)next < (uint)_question.Choices.Length && _answerKeys[next].Disabled) next += delta;
+                if ((uint)next < (uint)_question.Choices.Length) _answerKeys[next].GrabFocus();
                 return;
             }
             TurnAnswers(delta);
@@ -783,75 +812,110 @@ public partial class NextWorkbench
             LayoutAnswers(next);
         }
 
-        private void LayoutAnswers(int start, bool retainReading = false)
+        private void FitQuestion()
+        {
+            if (_interactionPrompt.Visible) return;
+            // Keep the bottom edge stable and grow long prompts upwards into
+            // the gap between the HUD and the reading tools.
+            float minimum = Math.Max(110, 4 * _systemBody.GetThemeFontSize("normal_font_size"));
+            float fixedHeight = 76 + _answers.Size.Y;
+            float bottom = Math.Min(738, 454 + minimum + fixedHeight);
+            float height = Math.Clamp(_systemBody.GetContentHeight() + 6, minimum, bottom - fixedHeight - 88);
+            _systemBody.Size = new Vector2(732, height);
+            _answers.Position = new Vector2(24, height + 60);
+            _confirm.Size = new Vector2(780, height + fixedHeight);
+            _confirm.Position = new Vector2(570, bottom - _confirm.Size.Y);
+        }
+
+        private void ArrangeAnswerGrid(NativeFrame frame, int font, bool editor)
+        {
+            // Measure each row once per binding. Reserve the editor and image
+            // space before input begins, including on pages reached by Tab.
+            int total = frame.Choices.Length, columns = Math.Min(total, _answerColumns);
+            int rows = (Math.Min(_answerCapacity, total) + columns - 1) / columns;
+            int maxHeight = _interactionPrompt.Visible && editor ? 92 : Math.Min(144, 312 / rows - 8);
+            int width = (int)_answers.Size.X - 8 * (columns - 1);
+            for (int first = 0, y = 0; first < total; first += columns)
+            {
+                if (editor && first > 0 && first % _answerCapacity == 0) y += 52;
+                int end = Math.Min(first + columns, total), height = 44;
+                int Cell(int i) => width / columns + (i - first < width % columns ? 1 : 0);
+                for (int i = first; i < end; ++i)
+                {
+                    var key = _answerKeys[i];
+                    int needed = 12 + Mathf.CeilToInt(_sans.GetMultilineStringSize(key.AccessibilityName,
+                        HorizontalAlignment.Center, Cell(i) - 18, font, -1,
+                        TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive).Y);
+                    if (frame.ButtonSurface?.Targets[i].Sprite is not null) needed = Math.Max(80, needed + 40);
+                    key.SetMeta("answer_short", needed > maxHeight);
+                    if (needed > maxHeight) key.Text = $"选项 {i+1}…";
+                    else if (key.Text != key.AccessibilityName) key.Text = key.AccessibilityName;
+                    height = Math.Max(height, Math.Min(maxHeight, needed));
+                }
+                for (int i = first, x = 0; i < end; ++i)
+                {
+                    _answerKeys[i].Position = new Vector2(x, y);
+                    _answerKeys[i].Size = new Vector2(Cell(i), height);
+                    x += Cell(i) + 8;
+                }
+                y += height + 8;
+            }
+        }
+
+        private void LayoutAnswers(int start)
         {
             if (_question is not { } frame) return;
-            _pressedAnswer = null;
+            CancelAnswerPress();
+            _revealedAnswer = -1;
+            bool turning = start != _answerStart;
             _answerStart = start;
-            if (!retainReading) _revealedAnswer = -1;
-            int total = frame.Choices.Length, count = Math.Min(_answerCapacity, total - start);
-            if (total > _answerCapacity)
+            var page = _confirmButtons;
+            _confirmTitle.Text = _questionHeading;
+            if (page.Total > page.Capacity)
             {
-                _confirmButtons[total].Disabled = start == 0;
-                _confirmButtons[total + 1].Disabled = start + count >= total;
+                _answerKeys[page.Total].Disabled = start == 0;
+                _answerKeys[page.Total + 1].Disabled = page.End == page.Total;
+                _confirmTitle.Text += $"　 第 {start+1}–{page.End} 项 / 共 {page.Total} 项";
             }
-            int width = (int)_answers.Size.X - 8 * (count - 1), x = 0, height = 44;
-            int font = _confirmButtons[0].GetThemeFontSize("font_size");
-            _confirmTitle.Text = _questionHeading + (total > count ? $"　 第 {start+1}–{start+count} 项 / 共 {total} 项" : "");
-            string body = _questionText;
-            int maxHeight = _interactionPrompt.Visible && FreeAnswer(frame) ? 92 : 144;
-            // Keep all answers in native Tab order. Focusing an off-track answer
-            // brings its group into the clipped viewport before it can be pressed.
-            for (int i = 0; i < total; i++)
+            if (turning)
             {
-                var key = _confirmButtons[i];
-                if (i < start || i >= start + count)
-                {
-                    key.Position = new Vector2(-_answers.Size.X - 8, 0);
-                    // Avoid a one-glyph wrap height before this clipped button's first turn on screen.
-                    key.Size = new Vector2(_answers.Size.X, 44);
-                    continue;
-                }
-                int cell = width / count + (i - start < width % count ? 1 : 0);
-                string full = key.AccessibilityName;
-                int needed = 12 + Mathf.CeilToInt(_sans.GetMultilineStringSize(full, HorizontalAlignment.Center,
-                    cell - 18, font, -1, TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive).Y);
-                if (frame.ButtonSurface?.Targets[i].Sprite is not null) needed = Math.Max(80, needed + 40);
-                bool abbreviated = needed > maxHeight;
-                key.SetMeta("answer_short", abbreviated);
-                key.Text = frame.ButtonSurface?.Targets[i].Sprite is not null && key.Icon is null
-                    ? "图像未就绪" : abbreviated ? $"选项 {i+1}…" : full;
-                if (abbreviated || key.Disabled)
-                    body += $"\n{i+1}. {full}" + (key.Disabled ? " · 当前无法确认" : "");
-                height = Math.Max(height, Math.Min(maxHeight, needed));
-                key.Position = new Vector2(x, 0);
-                key.Size = new Vector2(cell, 44);
-                x += cell + 8;
+                var scroll = new Vector2(0, page[start].Position.Y);
+                for (int i = 0; i < page.Total; ++i) _answerKeys[i].Position -= scroll;
+                StyleActionButtons(page.Where(key => !UsesHudStyle(key)));
+                TintModernHud(timedRefresh: true);
             }
-            for (int i = start; i < start + count; i++)
-                _confirmButtons[i].Size = new Vector2(_confirmButtons[i].Size.X, height);
-            // A sprite can finish while the player is reading a different caption.
-            // Keep the focused preview and only replace text if availability changed.
-            if (!retainReading || body != _answerBody)
-            {
-                double offset = _confirmBody.GetVScrollBar().Value;
-                _answerBody = body;
-                _confirmBody.Text = _revealedAnswer >= 0 && _confirmButtons[_revealedAnswer].GetMeta("answer_short").AsBool()
-                    ? _confirmButtons[_revealedAnswer].AccessibilityName + "\n\n" + body : body;
-                // Reflow the new rich text before restoring a pixel offset against its new range.
-                _confirmBody.ScrollToParagraph(_promptParagraph);
-                if (retainReading) _confirmBody.GetVScrollBar().Value = offset;
-                else _questionOffset = _confirmBody.GetVScrollBar().Value;
-            }
+            float height = page[page.End - 1].GetRect().End.Y;
             if (FreeAnswer(frame))
             {
                 _answerRow.Position = new Vector2(0, height + 8);
                 height += 52;
             }
             _answers.Size = new Vector2(_answers.Size.X, height);
-            if (_interactionPrompt.Visible) return;
-            _confirm.Size = new Vector2(780, _answers.Position.Y + height + 16);
-            _confirm.Position = new Vector2(570, Math.Min(454, 738 - _confirm.Size.Y));
+            UpdateAnswerText(frame, keepPosition: turning);
+        }
+
+        private void UpdateAnswerText(NativeFrame frame, bool keepPosition)
+        {
+            var page = _confirmButtons;
+            string body = _questionText;
+            for (int i = page.Start; i < page.End; ++i)
+            {
+                var key = page[i];
+                bool abbreviated = key.GetMeta("answer_short").AsBool();
+                if (frame.ButtonSurface?.Targets[i].Sprite is not null)
+                    key.Text = key.Icon is null ? "图像未就绪" : abbreviated ? $"选项 {i+1}…" : key.AccessibilityName;
+                if (abbreviated || key.Disabled)
+                    body += $"\n{i+1}. {key.AccessibilityName}" + (key.Disabled ? " · 当前无法确认" : "");
+            }
+            var bar = _confirmBody.GetVScrollBar();
+            double offset = bar.Value;
+            _answerBody = body;
+            string text = page.Includes(_revealedAnswer) && page[_revealedAnswer].GetMeta("answer_short").AsBool()
+                ? page[_revealedAnswer].AccessibilityName + "\n\n" + body : body;
+            if (_confirmBody.Text != text) _confirmBody.Text = text;
+            FitQuestion();
+            if (keepPosition) bar.Value = offset;
+            else _confirmBody.ScrollToParagraph(_promptParagraph);
         }
 
         private Label? _pointerPad;
@@ -908,16 +972,22 @@ public partial class NextWorkbench
         private void BindConfirmation(NativeFrame frame, string status)
         {
             CancelAnswerPress();
+            // A font change can move the selected answer to a different row.
+            // Carry only its source position, never an old press or authority.
+            bool resizing = ReferenceEquals(_question, frame);
+            int focused = resizing ? _answerKeys.FindIndex(key => key.HasFocus()) : -1;
+            int anchor = (uint)focused < (uint)frame.Choices.Length ? focused : resizing ? _answerStart : 0;
             _pointerPad?.Free();
             _pointerPad = null;
             // The persistent editor owns its submit button across redraws.
             // Only generated choices and page controls are disposable.
-            if (_confirmButtons.Remove(_sendAnswer)) _buttons.Add(_sendAnswer);
+            if (_answerKeys.Remove(_sendAnswer)) _buttons.Add(_sendAnswer);
             // QueueFree defers removal. Release the stable lookup name before
             // a theme or size change builds a replacement in the same frame.
-            foreach (var button in _confirmButtons)
+            foreach (var button in _answerKeys)
                 if (button.Name == "ScrollFindAction") button.Name = $"RetiredFind{button.GetInstanceId()}";
-            ClearButtons(_confirmButtons);
+            ClearButtons(_answerKeys);
+            _answerStart = 0;
             _question = IsNativeConfirmation(frame) ? frame : null;
             bool interaction = _question is not null && ReferenceEquals(frame, _owner._characterPrompt);
             // One set of controls and one dispatch path. A verified character
@@ -955,40 +1025,47 @@ public partial class NextWorkbench
             int font = Math.Clamp(_type - 4, 19, 32);
             _confirmBody.AddThemeFontSizeOverride("normal_font_size", Math.Clamp(_type - 4, 16, 32));
             int width = interaction ? 473 : 732;
-            _confirmBody.Size = new Vector2(width, interaction ? 56 : Math.Max(110, 4 * font));
-            _answers.Position = interaction ? new Vector2(16, 108) : new Vector2(24, _confirmBody.Size.Y + 60);
+            if (interaction) _answers.Position = new Vector2(16, 108);
             _answers.Size = new Vector2(width, 44);
             // Give short answers a full hit target. A descriptive option receives
             // room for two lines before we paginate, retaining source order.
             int cellWidth = Math.Max(126, 4 * font + 22);
             if (frame.Choices.Any(c => c.Label.Length > 8)) cellWidth = Math.Max(cellWidth, 10 * font + 22);
-            _answerCapacity = Math.Max(1, (width + 8) / (cellWidth + 8));
+            _answerColumns = Math.Max(1, (width + 8) / (cellWidth + 8));
+            _answerCapacity = _answerColumns * (interaction ? 1 : 3);
             _timerLabel.Visible = frame.TimeoutMs > 0 && NextBridge.Latest is { AuthorShowsTimer: true } live &&
                 SameBetaWait(frame, live);
             int pagerX = interaction ? 384 : 654;
-            int right = frame.Choices.Length > _answerCapacity ? pagerX - 6 : interaction ? 489 : 756;
-            bool search = frame.Choices.Length > _answerCapacity && Searchable(frame);
+            bool paged = frame.Choices.Length > _answerCapacity;
+            int right = paged ? pagerX - 6 : interaction ? 489 : 756;
+            bool search = frame.Choices.Length > _answerColumns && Searchable(frame);
             if (search) right -= 80;
-            _timerLabel.Position = new Vector2(right - 154, 8);
-            _confirmTitle.Size = new Vector2(right - 24 - (_timerLabel.Visible ? 158 : 0), 34);
-            if (_timerLabel.Visible) _timerLabel.Text = "限时";
+            int searchX = right;
+            if (_timerLabel.Visible)
+            {
+                _timerLabel.Text = "限时";
+                _timerLabel.Position = new Vector2(right - 154, 8);
+                right -= 160;
+            }
+            else if (!interaction && _latestNotice.Visible)
+            {
+                _latestNotice.Position = new Vector2(right - _latestNotice.Size.X, 7);
+                right -= (int)_latestNotice.Size.X + 6;
+            }
+            _confirmTitle.Size = new Vector2(right - _confirmTitle.Position.X, 34);
             _confirm.Visible = !interaction || _hasNoticePage;
             if (free) _sendAnswer.AddThemeFontSizeOverride("font_size", font);
             if (free && frame.Choices.IsEmpty)
             {
                 _confirmTitle.Text = _questionHeading;
                 _confirmBody.Text = _questionText;
-                _confirmBody.ScrollToParagraph(_promptParagraph);
                 int buttons = frame.ButtonSurface?.BlankButtons ?? 0;
                 if (buttons != 0) BindPointerPad(frame, buttons, width);
                 _answers.Size = new Vector2(width, buttons == 0 ? 46 : 94);
-                if (!interaction)
-                {
-                    _confirm.Size = new Vector2(780, _answers.Position.Y + _answers.Size.Y + 16);
-                    _confirm.Position = new Vector2(570, Math.Min(454, 738 - _confirm.Size.Y));
-                }
+                FitQuestion();
+                _confirmBody.ScrollToParagraph(_promptParagraph);
                 _buttons.Remove(_sendAnswer);
-                _confirmButtons.Add(_sendAnswer);
+                _answerKeys.Add(_sendAnswer);
                 return;
             }
             List<int>? abbreviated = null;
@@ -1013,11 +1090,14 @@ public partial class NextWorkbench
                 if (unlabeled) label = "当前无法确认";
                 int index = i;
                 Button key = null!;
-                key = KeyButton(_answers, label, 0, 0, 0, 44, () => {
-                    if (_pressedAnswer != key || !ReferenceEquals(frame, _question) || !key.IsVisibleInTree() ||
-                        (uint)index >= (uint)frame.Choices.Length || !ReferenceEquals(frame.Choices[index], choice) ||
-                        _pressedAccess is not { } held || AnswerAccess(frame) != held) return;
+                key = KeyButton(_answers, label, 0, 0, width, 44, () => {
+                    if (_pressedAnswer != key) return;
+                    var access = _pressedAccess;
                     CancelAnswerPress();
+                    if (key.Disabled || !ReferenceEquals(frame, _question) ||
+                        !_confirmButtons.Includes(index) || _confirmButtons[index] != key || !key.IsVisibleInTree() ||
+                        !ReferenceEquals(frame.Choices[index], choice) ||
+                        access is not { } held || AnswerAccess(frame) != held) return;
                     if (surface is null) _owner.DispatchScroll(frame, choice, answerCard: true);
                     else if (_owner.ProjectCommand(frame, choice, label) is { Dangerous: true } risk)
                     {
@@ -1027,7 +1107,7 @@ public partial class NextWorkbench
                     }
                     else DispatchCardTarget(frame, index, held, vk);
                     if (_submittedChoice is { } sent && ReferenceEquals(sent.Frame, frame)) key.Text = "等待回应…";
-                }, font + 2, _confirmButtons);
+                }, font + 2, _answerKeys);
                 key.Disabled = unlabeled || (surface is null ? !TextChoiceAllowed(frame, choice) :
                     frame.Choices.Count(c => c.Value == choice.Value) != 1 || !CardTargetAllowed(frame, index));
                 if (surface is not null)
@@ -1068,8 +1148,7 @@ public partial class NextWorkbench
                     var bar = _confirmBody.GetVScrollBar();
                     if (_revealedAnswer == index && !(entering && shortened && bar.Visible && bar.Value > 1))
                         return;
-                    if (!shortened && _confirmBody.Text == _answerBody && (!bar.Visible ||
-                        bar.Value <= _questionOffset + 1 && bar.Value + bar.Page > _questionOffset)) return;
+                    if (!shortened && _confirmBody.Text == _answerBody) return;
                     _revealedAnswer = index;
                     _confirmBody.Text = shortened ? key.AccessibilityName + "\n\n" + _answerBody : _answerBody;
                     _confirmBody.ScrollToParagraph(shortened ? 0 : _promptParagraph);
@@ -1077,7 +1156,9 @@ public partial class NextWorkbench
                 }
                 key.FocusEntered += () => {
                     if (!ReferenceEquals(frame, _question)) return;
-                    if (index < _answerStart || index >= _answerStart + _answerCapacity)
+                    // One reveal path for native Tab, directional navigation,
+                    // source-number preview and the editable answer lookup.
+                    if (!_confirmButtons.Includes(index))
                         LayoutAnswers(index / _answerCapacity * _answerCapacity);
                     Reveal(entering: true);
                     if (_answerPointerDown != MouseButton.Left &&
@@ -1085,9 +1166,8 @@ public partial class NextWorkbench
                         revealing = false;
                 };
                 key.ButtonDown += () => {
-                    _pressedAnswer = null;
-                    if (key.Disabled || !ReferenceEquals(frame, _question) || index < _answerStart ||
-                        index >= _answerStart + _answerCapacity) return;
+                    CancelAnswerPress();
+                    if (key.Disabled || !ReferenceEquals(frame, _question) || !_confirmButtons.Includes(index)) return;
                     Reveal();
                     if (!revealing && AnswerAccess(frame) is { } held)
                     {
@@ -1096,7 +1176,7 @@ public partial class NextWorkbench
                     }
                     revealing = false;
                 };
-                key.FocusExited += () => { if (_pressedAnswer == key) _pressedAnswer = null; };
+                key.FocusExited += () => { if (_pressedAnswer == key) CancelAnswerPress(); };
                 key.GuiInput += input => {
                     // Use the event's button-local position, not the latest
                     // sampled pointer. A queued out-and-back drag still cancels.
@@ -1122,20 +1202,23 @@ public partial class NextWorkbench
             }
             if (abbreviated != null)
                 RestoreDistinctKeys(abbreviated, frame.Choices.Length,
-                    i => (_confirmButtons[i].AccessibilityName, frame.Choices[i].Value),
-                    (i, title) => _confirmButtons[i].AccessibilityName = _confirmButtons[i].TooltipText = title);
-            if (frame.Choices.Length > _answerCapacity)
+                    i => (_answerKeys[i].AccessibilityName, frame.Choices[i].Value),
+                    (i, title) => _answerKeys[i].AccessibilityName = _answerKeys[i].TooltipText = title);
+            if (paged)
             {
-                KeyButton(host, "‹", pagerX, 8, 44, 34, () => TurnAnswers(-1), 22, _confirmButtons).AccessibilityName = "上一组";
-                KeyButton(host, "›", pagerX + 54, 8, 44, 34, () => TurnAnswers(1), 22, _confirmButtons).AccessibilityName = "下一组";
+                KeyButton(host, "‹", pagerX, 8, 44, 34, () => TurnAnswers(-1), 22, _answerKeys).AccessibilityName = "上一组";
+                KeyButton(host, "›", pagerX + 54, 8, 44, 34, () => TurnAnswers(1), 22, _answerKeys).AccessibilityName = "下一组";
             }
             if (search)
             {
-                var find = KeyButton(host, "查找", right, 8, 74, 34, _owner.FindAction, 17, _confirmButtons);
+                var find = KeyButton(host, "查找", searchX, 8, 74, 34, _owner.FindAction, 17, _answerKeys);
                 find.Name = "ScrollFindAction";
                 find.TooltipText = "查找当前可选行动（Ctrl+F）";
             }
-            LayoutAnswers(0);
+            ArrangeAnswerGrid(frame, font, free);
+            LayoutAnswers(anchor / _answerCapacity * _answerCapacity);
+            if ((uint)focused < (uint)frame.Choices.Length && !_answerKeys[focused].Disabled &&
+                !OutsideDialog && !ScrollModal && _owner.ScrollReady()) _answerKeys[focused].GrabFocus();
         }
 
         private void OpenNoticeArchive()
@@ -1522,21 +1605,16 @@ public partial class NextWorkbench
                 _noticePhase = "hold";
                 _confirm.Show();
             }
+            if (question && !interaction) _latestNotice.Visible = reading && frame.TimeoutMs <= 0;
             BindConfirmation(frame, interaction ? _owner._characterQuestion : _segmentText);
             if (question && !interaction)
             {
                 _readingNotice = false;
                 _noticePhase = "hold";
                 _closeNotice.Hide(); _pastNotice.Hide();
-                _latestNotice.Visible = reading && frame.TimeoutMs <= 0;
                 _latestNotice.Text = _latestNotice.AccessibilityName =
                     FreeAnswer(frame) ? "需要填写 · 查看问题" : "需要选择 · 查看问题";
-                if (_latestNotice.Visible)
-                {
-                    _confirmTitle.Size = new Vector2(442, 34);
-                    _latestNotice.Position = new Vector2(476, 7);
-                    bar.Value = offset;
-                }
+                if (_latestNotice.Visible) bar.Value = offset;
                 _confirmBody.SelectionEnabled = true;
                 _noticeFollow = false;
                 return;

@@ -100,12 +100,12 @@ public partial class NextWorkbench
         internal int AnswerIndex(Button button)
         {
             if (_question == null || button.Disabled) return -1;
-            int index = _confirmButtons.IndexOf(button);
+            int index = _answerKeys.IndexOf(button);
             return index >= 0 && index < _question.Choices.Length ? index : -1;
         }
 
         private string[] ShortcutValues(NativeFrame question) => question.Choices
-            .Select((c, i) => _confirmButtons[i].Disabled ? "" : c.Value).ToArray();
+            .Select((c, i) => _answerKeys[i].Disabled ? "" : c.Value).ToArray();
 
         internal HotkeyFocus ShortcutScope(Control? owner, InputEvent input)
         {
@@ -114,7 +114,7 @@ public partial class NextWorkbench
             if (_question is { Choices.Length: > 0 } question)
             {
                 if (input is InputEventMouseButton || owner is BaseButton && (owner is not Button b || AnswerIndex(b) < 0) ||
-                    _confirmButtons.Count < question.Choices.Length)
+                    _answerKeys.Count < question.Choices.Length)
                     return HotkeyFocus.Overlay;
                 if (!ReferenceEquals(_owner._choiceBinding, question))
                 {
@@ -141,9 +141,9 @@ public partial class NextWorkbench
         {
             ClearAnswerHint();
             if (_question == null) return;
-            if (index < 0 || index >= _question.Choices.Length || _confirmButtons[index].Disabled)
+            if (index < 0 || index >= _question.Choices.Length || _answerKeys[index].Disabled)
                 _confirmTitle.GrabFocus();
-            else _confirmButtons[index].GrabFocus();
+            else _answerKeys[index].GrabFocus();
             if (_owner.ShortcutHint.Length == 0) return;
             _answerHint = _owner.ShortcutHint;
             _confirmTitle.Text += _answerHint;

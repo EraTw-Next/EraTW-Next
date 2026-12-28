@@ -331,7 +331,7 @@ public partial class NextWorkbench
             var previousOffset = previousBody?.GetVScrollBar().Value ?? 0;
             int revealed = _revealedAnswer;
             int previousStart = _answerStart;
-            int focusedAnswer = repeatPrompt ? _confirmButtons.FindIndex(b => b.HasFocus()) : -1;
+            int focusedAnswer = repeatPrompt ? _answerKeys.FindIndex(b => b.HasFocus()) : -1;
             if (HomeMenu(frame)) PrepareHomeStep(frame);
             ObserveChoice(frame);
             RecordChanges(_frame, frame);
@@ -452,8 +452,8 @@ public partial class NextWorkbench
             }
             if (!_owner.PresentationOwnsInput && IsVisibleInTree() && !(sameWait && (DialogueInput.HasFocus() || _answer.HasFocus())))
             {
-                if ((uint)focusedAnswer < (uint)_confirmButtons.Count && !_confirmButtons[focusedAnswer].Disabled)
-                    _confirmButtons[focusedAnswer].GrabFocus();
+                if ((uint)focusedAnswer < (uint)_answerKeys.Count && !_answerKeys[focusedAnswer].Disabled)
+                    _answerKeys[focusedAnswer].GrabFocus();
                 else if (_training && !sameWait && !_readingNotice && !_notice.Visible) _categories[0].GrabFocus();
                 else if (!sameWait || !_rows.Any(key => key.HasFocus())) FocusWait();
             }
@@ -574,10 +574,12 @@ public partial class NextWorkbench
                 label.AddThemeConstantOverride("outline_size", 4);
             }
             if (_question is { } ask && _owner.ScrollReady() &&
-                _confirmButtons[0].GetThemeFontSize("font_size") != Math.Clamp(_type - 4, 19, 32))
+                _answerKeys[0].GetThemeFontSize("font_size") != Math.Clamp(_type - 4, 19, 32))
                 BindConfirmation(ask, _questionText);
             timing?.Part("labels");
-            StyleActionButtons(_buttons.Concat(_rows).Concat(_items).Concat(_directoryItems).Concat(_confirmButtons));
+            // TintModernHud supplies the full style for ordinary answers.
+            StyleActionButtons(_buttons.Concat(_rows).Concat(_items).Concat(_directoryItems)
+                .Concat(_confirmButtons.Where(key => !UsesHudStyle(key))));
             timing?.Part("buttons");
             // These controls sit over illustrated scenery rather than on a panel.
             foreach (var tab in new[] { _toolsKey, _itemLookup, _inventoryStop })

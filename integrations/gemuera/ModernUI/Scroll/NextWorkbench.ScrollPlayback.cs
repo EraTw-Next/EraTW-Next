@@ -288,7 +288,7 @@ public partial class NextWorkbench
                 {
                     CancelAnswerPress();
                     _answer.Editable = false;
-                    foreach (var button in _confirmButtons) button.Disabled = true;
+                    foreach (var button in _answerKeys) button.Disabled = true;
                     _sendAnswer.Disabled = true;
                 }
             }
@@ -371,14 +371,14 @@ public partial class NextWorkbench
             {
                 if (key.Pressed && !key.Echo)
                 {
+                    CancelAnswerPress();
                     Control[] editor = FreeAnswer(_question) ? [_answer, _sendAnswer] : [];
                     int count = _question.Choices.Length;
                     // Page turns deliberately focus the heading. Enter the visible
                     // group from there, then resume native order across groups.
                     if (focus == _confirmTitle && !key.ShiftPressed && count > _answerCapacity)
                     {
-                        int end = Math.Min(count, _answerStart + _answerCapacity);
-                        for (int i = _answerStart; i < end; i++)
+                        for (int i = _answerStart; i < _confirmButtons.End; i++)
                         {
                             if (_confirmButtons[i].Disabled) continue;
                             _confirmButtons[i].GrabFocus();
@@ -387,9 +387,9 @@ public partial class NextWorkbench
                         (editor.FirstOrDefault() ?? _confirmBody).GrabFocus();
                         return true;
                     }
-                    Control[] order = [_confirmTitle, .. _confirmButtons.Take(count).Where(b => !b.Disabled),
+                    Control[] order = [_confirmTitle, .. _answerKeys.Take(count).Where(b => !b.Disabled),
                         .. editor, _confirmBody, .. new[] { _latestNotice }.Where(b => b.Visible),
-                        .. _confirmButtons.Skip(count).Where(b => b != _sendAnswer && !b.Disabled), .. QuestionNavigation()];
+                        .. _answerKeys.Skip(count).Where(b => b != _sendAnswer && !b.Disabled), .. QuestionNavigation()];
                     int at = System.Array.IndexOf(order, focus);
                     order[(Math.Max(0, at) + (key.ShiftPressed ? order.Length - 1 : 1)) % order.Length].GrabFocus();
                 }

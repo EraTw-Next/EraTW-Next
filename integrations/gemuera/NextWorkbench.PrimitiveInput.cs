@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Collections.Immutable;
 using Godot;
@@ -108,6 +109,7 @@ public partial class NextWorkbench
             ScrollReady() && targets.Targets.Length == _answerIcons.Length )
         {
             _iconsLoading = false;
+            List<(int, Texture2D)>? ready = null;
             for (int i = 0; i < targets.Targets.Length; ++i)
             {
                 var target = targets.Targets[i];
@@ -115,7 +117,7 @@ public partial class NextWorkbench
                 if (_answerIcons[i] is null)
                 {
                     _sprites.TryIcon(sprite, out _answerIcons[i]);
-                    if (_answerIcons[i] is { } icon) ui.ShowReadyIcon(current, i, icon);
+                    if (_answerIcons[i] is { } icon) (ready ??= []).Add((i, icon));
                     else _iconsLoading = true;
                 }
                 if (target.FocusSprite is { } selected && _answerFocus[i] is null)
@@ -125,6 +127,7 @@ public partial class NextWorkbench
                     else ui.RefreshAnswerIcon(current, i);
                 }
             }
+            if (ready != null) ui.ShowReadyIcons(current, ready);
         }
         if (_shown is not { Primitive: { } board } frame || Exploring || _closing ||
             _transitioning || _presentationFailure is not null || NextBridge.Latest is not { } live ||
