@@ -137,7 +137,6 @@ public partial class NextWorkbench
         _peoplePress = null;
         CancelShortcut();
         Array.Clear(_pressedChoices);
-        _inlineActivation = null;
         CancelPrimitive();
         _scroll?.CancelGesture();
         _drawer.InterruptDrag();

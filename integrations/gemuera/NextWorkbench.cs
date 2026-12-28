@@ -140,7 +140,6 @@ public partial class NextWorkbench : Control
         _hostArea = new Control { SizeFlagsVertical = SizeFlags.ExpandFill, ClipContents = true };
         layout.AddChild(_hostArea);
         if (!await BuildReadingSceneAsync(_hostArea)) return;
-        BindReadingClicks();
         BuildPortrait(_readingColumn);
         if (!await YieldBootFrame(budgeted: true, probe: "portrait")) return;
         if (MediaEnabled) AttachMedia();
@@ -224,7 +223,6 @@ public partial class NextWorkbench : Control
             GD.Print($"ERATW_BOOT_PCM start={startSkips} stage={stageSkips} scroll={scrollSkips} services={_boot.PcmSkips ?? -1}");
         SetProcess(true);
         SetProcessInput(true);
-        SetProcessUnhandledKeyInput(true);
         ApplyRequestedWindowSize();
         if (OS.GetCmdlineUserArgs().Contains("--next-w1-gpu-baseline"))
             _ = PrintGraphicsBaselineAsync();
@@ -406,7 +404,6 @@ public partial class NextWorkbench : Control
             if (_searchWait != null && !_privacy && !ReferenceEquals(_searchWait, _shown) && _overlays.Top == UiLayer.Search &&
                 (_shown == null || !KeyOf(_searchWait).SameDecision(KeyOf(_shown))))
                 _overlays.Back();
-            TickReadingActions(delta);
             TickNpcPlan(_shown);
             RenderStage();
             TickSceneMusic();
@@ -648,7 +645,6 @@ public partial class NextWorkbench : Control
         _send.Visible = _input.Visible || (waiting && continuing);
         _send.Text = continuing ? "继续" : "提交";
         _send.AccessibilityName = continuing ? "继续演出" : "提交" + kind;
-        SyncReadingActions();
         _restart.Disabled = _transitioning || _shown is null;
         _stop.Disabled = _transitioning || _shown is null || _shown.Ended;
         RenderRoutePanel();
@@ -727,22 +723,6 @@ public partial class NextWorkbench : Control
         }
         return queued;
     }
-
-    public override void _UnhandledKeyInput(InputEvent @event)
-    {
-        if (PresentationOwnsInput) return;
-        if (@event is InputEventKey { Pressed: true, Echo: false, AltPressed: false, CtrlPressed: false,
-            MetaPressed: false, Keycode: Key.Enter or Key.KpEnter } &&
-            GetViewport().GuiGetFocusOwner() is not (BaseButton or LineEdit) && TryContinueReading())
-            GetViewport().SetInputAsHandled();
-    }
-
-    private bool TryContinueReading() =>
-        _scroll is not { Visible: true } && !_checkpointPanel.Visible &&
-        !_playerInfo.Dialog.Visible && !_targetInfo.Dialog.Visible &&
-        _modern.IsVisibleInTree() && !_send.Disabled &&
-        _shown is { InputType: "EnterKey" or "AnyKey", Choices.Length: 0 } frame &&
-        Submit(frame, "");
 
     private void SendText()
     {

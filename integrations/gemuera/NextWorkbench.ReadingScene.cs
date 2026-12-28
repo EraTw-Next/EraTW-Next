@@ -24,7 +24,7 @@ public partial class NextWorkbench
     private VBoxContainer _readingColumn = null!;
     private Button _liveRoleToggle = null!;
     private bool LiveRolesAvailable => _shown is { Ended: false, Kojo.Status: "observed" };
-    private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!, _inlineNativeNotice = null!;
+    private Label _stageTitle = null!, _storyHeading = null!, _actionHeading = null!;
     private Label _authoredShopNote = null!;
     private (Guid Session, string File, long MenuRequest, long? ReadingRequest)? _authoredShopSource;
     private VBoxContainer _diagnostics = null!;
@@ -276,9 +276,6 @@ public partial class NextWorkbench
         _transcript.FocusExited += () => SetStoryKeyCue(false);
         _transcript.GetVScrollBar().Changed += UpdateStoryKeyCue;
 
-        _inlineNativeNotice = new Label { Visible = false };
-        column.AddChild(_inlineNativeNotice);
-
         // Keep the baseline stable when a pointer cancels a digit preview:
         // the fallback font for ↵ can otherwise change the row by one pixel.
         _actionHeading = new Label { Text = "当前行动", FocusMode = FocusModeEnum.All,
@@ -333,9 +330,8 @@ public partial class NextWorkbench
         _pager.AddChild(_previousChoices); _pager.AddChild(_page); _pager.AddChild(_nextChoices);
         _previousChoices.Pressed += () => PageChoices(backwards: true);
         _nextChoices.Pressed += () => PageChoices(backwards: false);
-        BuildActionBar(column);
         var entry = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
-        _footer.AddChild(entry);
+        column.AddChild(entry);
         _readingInputKind = new Label
         {
             Name = "ReadingInputKind", Visible = false, SizeFlagsVertical = SizeFlags.ShrinkCenter
@@ -494,7 +490,6 @@ public partial class NextWorkbench
         // The panel can grow beyond its clipped parent under minimum-size pressure.
         // Only the parent's allocation is spendable, even on the first frame of a shrink.
         int height = Mathf.FloorToInt(_hostArea.Size.Y);
-        _readingActions.Visible = reading && height >= 505;
         ArrangeDecisionGrid();
         bool compact = narrow && reading && height < ShortReadingHeight;
         bool tight = compact && _readingType >= 2 * NormalType;

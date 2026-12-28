@@ -111,6 +111,5 @@ public partial class NextWorkbench
         if (_mute.Manual is not bool current) return;
         _mute.SetManual(!current);
         _scroll?.RefreshVolumeLabel();
-        SyncReadingActions();
     }
 }

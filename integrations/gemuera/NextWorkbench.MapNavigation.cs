@@ -9,9 +9,11 @@ public partial class NextWorkbench
 {
     private sealed partial class ScrollView
     {
-        internal Control MapReturnTarget => _allActions.IsVisibleInTree() && !_allActions.Disabled ? _allActions : this;
+        internal Button TravelKey => _allActions;
     }
 
+    // Use the illustrated scroll's actual opener, even on a read-only map.
+    private Button _travel => _scroll!.TravelKey;
     private MapNavigationOverlay _mapNavigation = null!;
     private NativeFrame? _mapFrame;
     private bool MapNavigationOpen => _mapNavigation is { Visible: true };
@@ -130,7 +132,7 @@ public partial class NextWorkbench
             {
                 if (_scroll is { Visible: true } && ReferenceEquals(_boundScroll, pending) &&
                     PreferMapPanel(pending, TravelReady(pending)))
-                    OpenMapNavigation(AtlasMenu(pending) ? _scroll.MapReturnTarget : _scroll);
+                    OpenMapNavigation(AtlasMenu(pending) && CanReturnFocus(_travel) ? _travel : _scroll);
             }
             return;
         }

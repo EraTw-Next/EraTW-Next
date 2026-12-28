@@ -22,7 +22,6 @@ public partial class NextWorkbench
         GetTree().AutoAcceptQuit = false;
         SetProcess(false);
         SetProcessInput(false);
-        SetProcessUnhandledKeyInput(false);
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _mute = new PresentationMute();
         LoadReadingPreferences();

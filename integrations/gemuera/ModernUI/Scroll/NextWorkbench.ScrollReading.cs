@@ -712,10 +712,18 @@ public partial class NextWorkbench
             bool passageClick = surface == Passage && e is InputEventMouseButton { ButtonIndex: MouseButton.Left };
             if (!_owner.ScrollReady() || Menu || ReadingInputBlocked || !_reading.Visible ||
                 _veil.Visible && !passageClick) { CancelPagePress(); return; }
+            // A modifier can arrive before or after the confirmation key.
+            // Leave shortcuts and IME chords to their owner in either order.
+            if (e is InputEventKey chord &&
+                (chord.CtrlPressed || chord.AltPressed || chord.MetaPressed || chord.ShiftPressed))
+            {
+                CancelPagePress();
+                return;
+            }
             PagePress stroke;
             if (e is InputEventKey key && surface.HasFocus() && !key.Echo &&
                 (key.Keycode is Key.Space or Key.Enter or Key.KpEnter ||
-                 _frame.InputType == "AnyKey" && (key.Pressed ? key.Unicode >= 32 && !key.CtrlPressed && !key.AltPressed
+                 _frame.InputType == "AnyKey" && (key.Pressed ? key.Unicode >= 32
                      : key.Keycode == _armed?.Key)))
                 stroke = new(surface, _frame, Key: key.Keycode);
             else if (e is InputEventJoypadButton pad && surface.HasFocus() &&

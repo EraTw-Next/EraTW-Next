@@ -94,7 +94,6 @@ public partial class NextWorkbench
     {
         foreach (var control in new Control[] { _toolbarShell, _diagnostics, _themeDrawer, _historyWindow, _checkpointPanel })
             _shield.ProtectImage(control);
-        _shield.ProtectImage(_readingActions);
         _scroll?.ProtectMenus(_shield);
     }
 
