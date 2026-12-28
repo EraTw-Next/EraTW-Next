@@ -52,6 +52,17 @@ public partial class NextWorkbench
         private AiJob DialogueJob(AiSystem system, string name, string player, AiHistory history) =>
             new(AiModel, NewWindow(AiModel), _tokens, system, DialogueInputFor(name, player), history);
 
+        // Derive preview capabilities from the same published observation
+        // used for dialogue. No VM binding, request ticket or mailbox access.
+        private AiJob PreviewDialogueJob(AgentPolicy policy, bool isolated, string name, string player, AiHistory history)
+        {
+            bool vector = CanDescribeVector(policy);
+            var scope = new AgentVmScope(!isolated && EmueraThread.AgentTarget(_frame) is not null, [], null);
+            string ids = _frame is not null && policy.Allows(AgentMode.Director) ? AgentPresentationIds(Array.Empty<int>()) : "";
+            var system = AgentSystem(AgentChannel.Dialogue, policy, scope, DialogueTask, ids, vector, _agentSettings);
+            return DialogueJob(system, name, player, history);
+        }
+
         // Only validated prose enters the private transcript. Commands have a separate authority gate.
         private async Task RequestAiDialogue(string player)
         {

@@ -161,6 +161,7 @@ public partial class NextWorkbench
             if (preview is null) return;
             _preview = null;
             preview.Cancel();
+            if (!_keepRecall) ReleaseEmbedding();
             preview.Layer.Hide();
             preview.Layer.QueueFree();
             _owner.OnSheetChanged();
@@ -174,57 +175,50 @@ public partial class NextWorkbench
         private void BuildLocalModels(AiPreview panel)
         {
             var page = panel.Body;
-            AiPreview.Note(page, "本机推理文件", "FolioSection");
-            AiPreview.Note(page, "仅本次会话。只读取你指定的本机文件，按公开版本指纹检查。不会下载、外发或保存路径。");
-            AiPreview.Note(page, "中文语义 · BAAI/bge-small-zh-v1.5 · 7999e1d · 512 维", "FolioValue");
-            var encoder = AiPreview.Field(page, "粘贴本机 model.safetensors 完整路径，同目录应有 vocab.txt");
-            AiPreview.Note(page, "本地分词 · o200k_base · 仅用于匹配的 GPT-4o、GPT-4.1 系列", "FolioValue");
+            AiPreview.Note(page, "中文语义记忆", "FolioSection");
+            AiPreview.Note(page, LocalEmbedding.Version, "FolioValue");
+            AiPreview.Note(page, "有授权记录并检索时才在本机加载。无需联网。缺失或损坏时自动改用逐字检索。");
+            AiPreview.Note(page, "每段最多 512 个模型标记，长记录分段建立索引。聊天上下文仍按玩家设置。");
+            AiPreview.Note(page, "聊天分词 · o200k_base · 仅用于匹配的 GPT-4o、GPT-4.1 系列", "FolioSection");
+            AiPreview.Note(page, "下方词表可选，只读取指定文件。仅本次有效，不下载、不外发、不保存路径。");
             var ranks = AiPreview.Field(page, "粘贴本机 o200k_base.tiktoken 完整路径");
             var row = AiPreview.Row(page);
             var status = AiPreview.Note(page, "", "FolioValue");
-            void Describe() => status.Text = $"{(_embedding is null ? "语义检索未就绪" : LocalEmbedding.Version)}  ·  {_tokens.For(NewWindow(AiModel)).Method}";
+            void Describe() => status.Text = $"{_embedding?.Status ?? "内置 Yuan · 按需加载"}  ·  {_tokens.For(NewWindow(AiModel)).Method}";
             Describe();
             AiPreview.Key(row, "校验并加载", () => _ = Load());
-            AiPreview.Key(row, "卸载", () =>
+            AiPreview.Key(row, "卸载聊天词表", () =>
             {
                 InvalidateAiPreview();
-                _embedding = null;
                 _tokens = AiTokens.Estimate;
-                ClearMemoryIndex();
-                encoder.Clear();
                 ranks.Clear();
                 Describe();
-                panel.Status.Text = "已卸载 · 保留授权内普通对话";
+                panel.Status.Text = "已卸载聊天词表。";
             });
-            encoder.TextChanged += _ => panel.Cancel();
             ranks.TextChanged += _ => panel.Cancel();
-            encoder.GrabFocus();
+            ranks.GrabFocus();
 
             async Task Load()
             {
-                string path = encoder.Text.Trim(), table = ranks.Text.Trim();
-                if (path.Length == 0 && table.Length == 0) { panel.Status.Text = "请先选择至少一个本机文件。"; return; }
+                string table = ranks.Text.Trim();
+                if (table.Length == 0) { panel.Status.Text = "请先填写本机聊天词表路径。"; return; }
                 panel.Cancel();
                 using var stop = new CancellationTokenSource();
                 panel.Work = stop;
                 panel.Status.Text = "正在本机校验，返回即可取消…";
                 try
                 {
-                    var files = await Task.Run(() =>
+                    var tokens = await Task.Run(() =>
                     {
-                        foreach (string file in new[] { path, table }.Where(f => f.Length > 0))
-                            if (!Path.IsPathFullyQualified(file) || file.StartsWith(@"\\", StringComparison.Ordinal) ||
-                                file.StartsWith("//", StringComparison.Ordinal) || new FileInfo(file).LinkTarget is not null)
-                                throw new InvalidDataException();
-                        return (Encoder: path.Length > 0 ? LocalEmbedding.Load(path, stop.Token) : null,
-                            Counter: table.Length > 0 ? AiTokens.Open(table, stop.Token) : null);
+                        if (!Path.IsPathFullyQualified(table) || table.StartsWith(@"\\", StringComparison.Ordinal) ||
+                            table.StartsWith("//", StringComparison.Ordinal) || new FileInfo(table).LinkTarget is not null)
+                            throw new InvalidDataException();
+                        return AiTokens.Open(table, stop.Token);
                     }, stop.Token);
                     if (!CurrentPreview(panel, stop)) return;
                     panel.Work = null;
-                    if (files.Encoder is { } model) { _embedding = model; ClearMemoryIndex(); }
-                    if (files.Counter is { } tokens) _tokens = tokens;
+                    _tokens = tokens;
                     InvalidateAiPreview();
-                    encoder.Clear();
                     ranks.Clear();
                     Describe();
                     panel.Status.Text = "已在本机完成校验与加载。";

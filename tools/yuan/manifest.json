@@ -1,0 +1,57 @@
+{
+  "source": "https://huggingface.co/IEITYuan/Yuan-embedding-2.0-zh/tree/fb4ab1ed9d3447b64c79e305c8913340327668b5",
+  "revision": "fb4ab1ed9d3447b64c79e305c8913340327668b5",
+  "license": "Apache-2.0",
+  "runtime": "ONNX Runtime CPU",
+  "opset": 17,
+  "dimension": 1792,
+  "max_tokens": 512,
+  "transform": "24 BERT blocks, 144 dynamic U8/S8 MatMul, per-channel, full range",
+  "head": "FP32 masked mean, Linear(1024,1792,bias=True), L2",
+  "fp32_sha256": "83f5f0c8b05cfbbef0a02c20c5c84318edbd1170b2a25c81b79569bca19828a1",
+  "tools": {
+    "torch": "2.8.0+cpu",
+    "transformers": "4.47.1",
+    "sentence-transformers": "3.4.1",
+    "onnx": "1.18.0",
+    "onnxruntime": "1.23.2",
+    "numpy": "2.2.6",
+    "safetensors": "0.6.2",
+    "tokenizers": "0.21.4",
+    "protobuf": "7.37.1"
+  },
+  "files": {
+    "LICENSE-Apache-2.0.txt": {
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "NOTICE.txt": {
+      "bytes": 624,
+      "sha256": "cdf31c0a6a78723c5b50a834a92d2a2085da159f5018750f50409099cd0f2a1f"
+    },
+    "source.sha256": {
+      "bytes": 1110,
+      "sha256": "3c17a4bd42834abd0d55869f4f552539898487e594e9300a4fff872c9e50bfa4"
+    },
+    "special_tokens_map.json": {
+      "bytes": 695,
+      "sha256": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a"
+    },
+    "tokenizer.json": {
+      "bytes": 439377,
+      "sha256": "1c4fe7bd360d7b758ab46c2ea7dd6aaa707e719bea05280293aea4a737b50438"
+    },
+    "tokenizer_config.json": {
+      "bytes": 1463,
+      "sha256": "479a5afc56069a77cc24c74a1943501275664e8d493e215f5716a81ebc0e86db"
+    },
+    "vocab.txt": {
+      "bytes": 109540,
+      "sha256": "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c"
+    },
+    "yuan-zh.int8.onnx": {
+      "bytes": 401193659,
+      "sha256": "f0e2cbe35631fcc453122a761a8f70e0f11b22984876858251291cadaa94b3b1"
+    }
+  }
+}

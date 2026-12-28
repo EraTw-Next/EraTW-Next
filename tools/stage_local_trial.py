@@ -17,6 +17,7 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.modern_entry import verify_modern_entries
+from tools.compose_gemuera import yuan_assets
 
 
 def no_reparse(path: Path) -> None:
@@ -60,6 +61,19 @@ def stage(host: Path, game: Path, engine: Path, dest: Path, revision: str) -> No
     exe = engine / "Godot_v4.7-stable_mono_win64.exe"
     if not (host / binary).is_file() or not (host / ".godot/imported").is_dir() or not exe.is_file():
         raise ValueError("A prebuilt and imported Godot 4.7 Mono Windows host is required.")
+    # Older hosts predate the packaged encoder. Once linked, stage neither a
+    # partial CPU runtime nor a source-only (literal fallback) build as a trial.
+    deps = host / build / "gemuera-c#.deps.json"
+    if not deps.is_file():
+        raise ValueError("Missing trial runtime component: gemuera-c#.deps.json")
+    no_reparse(deps)
+    yuan = b'Microsoft.ML.OnnxRuntime/' in deps.read_bytes()
+    if yuan:
+        yuan_assets(host / "Next/media/yuan")
+        managed += tuple(f"{build}/{name}" for name in (
+            "Microsoft.ML.Tokenizers.dll", "Microsoft.ML.OnnxRuntime.dll",
+            "Google.Protobuf.dll", "System.Numerics.Tensors.dll",
+            "runtimes/win-x64/native/onnxruntime.dll", "runtimes/win-x64/native/onnxruntime_providers_shared.dll"))
     for base, required in ((host, managed), (engine, api)):
         for name in required:
             path = base / name
@@ -90,6 +104,8 @@ def stage(host: Path, game: Path, engine: Path, dest: Path, revision: str) -> No
 
     # Validate the finished copy, then pin the exact entry files for every
     # subsequent launch. No interpreter or compiler from the build is shipped.
+    if yuan:
+        yuan_assets(dest / "host/Next/media/yuan")
     verify_modern_entries(dest / "host")
     engine_path = f"engine/{exe.name}"
     routes = ("Next/NextWorkbench.tscn", "main.tscn", "first_window.tscn", "Next/NextWorkbench.cs",

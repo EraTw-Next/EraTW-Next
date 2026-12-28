@@ -31,7 +31,20 @@ public partial class NextWorkbench
         private (int Slot, string Path)? _attachedRecall;
         private CancellationTokenSource? _recallIo;
         private LocalEmbedding? _embedding;
+        private LocalEmbedding Embedding =>
+            _embedding ??= new LocalEmbedding(ProjectSettings.GlobalizePath("res://Next/media/yuan"));
         private MemoryIndex? _index;
+
+        private void ReleaseEmbedding()
+        {
+            _index = null;
+            var encoder = _embedding;
+            _embedding = null;
+            // In-flight ORT runs are canceled first. Never wait on a native
+            // session or its worker lock from the frame / audio thread.
+            if (encoder is not null) _ = Task.Run(encoder.Dispose);
+        }
+
         private RiverFix? _calibration;
         private bool HasRecall => _summaries.Count != 0 || !_full.IsEmpty;
 
@@ -44,6 +57,7 @@ public partial class NextWorkbench
                 {
                     _saveRecall = _keepFull = false;
                     ForgetSession();
+                    ReleaseEmbedding();
                 }
                 RefreshAiMemoryPage();
                 RefreshAiConnectionPage();
@@ -80,7 +94,13 @@ public partial class NextWorkbench
             _recallNote = AddLabel(page, "", 544, 42, 310, 36, 16, _accentLabels);
             AddLabel(page, "仅记录已回复的闲聊。普通记忆留 40 轮摘要。完整留存与外发分别授权，手动档另存本机明文。\n关闭本地记忆清空本局，已保存的副本不变。关闭完整留存会移除本局完整记录。",
                 0, 82, 856, 52, 16, _mutedLabels, true);
-            page.TreeExiting += () => _recallIo?.Cancel();
+            page.TreeExiting += () =>
+            {
+                _recallIo?.Cancel();
+                _preview?.Cancel();
+                _aiTest?.Cancel();
+                ReleaseEmbedding();
+            };
             RefreshAiMemoryPage();
         }
 
@@ -181,7 +201,7 @@ public partial class NextWorkbench
                 _aiDialogueActor == VisibleAiActor() ? _aiTurns.ToArray() : [];
             var allowed = AuthorizedMemory(frame);
             if (allowed.IsEmpty) return new(recent, null);
-            var index = _index ??= new MemoryIndex(_embedding);
+            var index = _index ??= new MemoryIndex(Embedding);
             var fix = proposed ?? _calibration;
             return new(recent, stop => index.Select(allowed, player, fix, review, stop));
         }
@@ -192,18 +212,16 @@ public partial class NextWorkbench
             if (_keepFull)
                 _full = _full.SetItem(actor, _full.GetValueOrDefault(actor, ImmutableList<Recall>.Empty).Add(turn));
             _summaries = _summaries.Add(_keepFull ? turn : Summarize(turn));
-            if (_summaries.Count > SummaryLimit)
-            {
-                var retired = _summaries[0];
-                _summaries = _summaries.RemoveAt(0);
-                if (!retired.Full || !_sendFull) _index = null;
-            }
+            // The worker retires individual entries against the next immutable
+            // visible snapshot. Sliding the summary window must not re-encode it.
+            if (_summaries.Count > SummaryLimit) _summaries = _summaries.RemoveAt(0);
         }
 
         private void ClearAiMemory()
         {
             RevokeRecall();
             ForgetSession();
+            ReleaseEmbedding();
             try
             {
                 if (_attachedRecall is { } attached)

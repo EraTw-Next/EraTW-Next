@@ -15,28 +15,42 @@ public partial class NextWorkbench
     {
         // Isolated author rows never enter the session book. Filter metadata
         // before interpreting any body, recording any tag or constructing a graph.
-        private sealed record DraftScope(string Branch, string Actor, int Through, string Rows, bool Allowed)
+        private sealed class DraftIndex(LocalEmbedding encoder)
         {
-            internal AiHistory Select(LocalEmbedding? encoder, string question, RiverFix? fix)
-            {
-                if (!Allowed) return new([], null);
-                return new([], stop =>
+            private readonly MemoryIndex _index = new(encoder);
+            private List<Recall> _last = [];
+
+            internal AiHistory Select(string branch, string actor, int through, string rows, string question, RiverFix? fix) =>
+                new([], stop =>
                 {
                     var visible = new List<Recall>();
-                    using var reader = new StringReader(Rows);
-                    for (int i = 0; i < Through && reader.ReadLine() is { } row; ++i)
+                    using var reader = new StringReader(rows);
+                    for (int i = 0; i < through && reader.ReadLine() is { } row; ++i)
                     {
                         stop.ThrowIfCancellationRequested();
                         if (string.IsNullOrWhiteSpace(row)) continue;
                         string[] parts = row.Split('|', 4);
                         if (parts.Length != 4) throw new InvalidDataException();
-                        if (parts[0].Trim() != Branch || parts[1].Trim() != Actor) continue;
+                        if (parts[0].Trim() != branch || parts[1].Trim() != actor) continue;
                         if (string.IsNullOrWhiteSpace(parts[2]) || string.IsNullOrWhiteSpace(parts[3])) throw new InvalidDataException();
-                        visible.Add(new(Actor, null, parts[2].Trim(), parts[3].Trim(), Guid.NewGuid(), true));
+                        visible.Add(new(actor, null, parts[2].Trim(), parts[3].Trim(), Full: true));
                     }
-                    return new MemoryIndex(encoder).Select(visible, question, fix, true, stop);
+                    // One identity per visible event, including repeated text.
+                    // Editing a row replaces only its own identity. A change of
+                    // scope or consent discards this whole page-local index.
+                    lock (_index)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        for (int i = 0; i < visible.Count; ++i)
+                        {
+                            var row = visible[i];
+                            visible[i] = i < _last.Count && row.Player == _last[i].Player && row.Reply == _last[i].Reply
+                                ? _last[i] : row with { Id = Guid.NewGuid() };
+                        }
+                        _last = visible;
+                        return _index.Select(visible, question, fix, true, stop);
+                    }
                 });
-            }
         }
 
         private void BuildContextPreview(AiPreview panel, bool author)
@@ -69,6 +83,7 @@ public partial class NextWorkbench
             var report = panel.Text(page, "预算、来源与选择依据将显示在这里，不显示历史原文。", 166, true);
             report.Name = "AiPreflightReport";
             RiverFix? local = null, pending = null;
+            DraftIndex? draftIndex = null;
             var run = AiPreview.Key(actions, "离线预检");
             var cancel = AiPreview.Key(actions, "取消");
             var apply = AiPreview.Key(actions, "确认校准");
@@ -94,7 +109,7 @@ public partial class NextWorkbench
                 from.Clear(); to.Clear(); weight.Clear();
                 _ = Preview();
             };
-            var clear = AiPreview.Key(actions, "清空草稿", () => { draft.Clear(); local = null; Reset(); });
+            var clear = AiPreview.Key(actions, "清空草稿", () => { draft.Clear(); DropDraft(); });
             var detail = AiPreview.Key(actions, "仅看结果");
             detail.Pressed += () =>
             {
@@ -118,11 +133,18 @@ public partial class NextWorkbench
                 panel.Status.Text = "本地预检 · 不联网、不计次、不写入游戏";
             }
 
+            void DropDraft()
+            {
+                draftIndex = null;
+                local = null;
+                Reset();
+            }
+
             void RefreshScope()
             {
                 bool manual = isolated && author;
-                if (manual && !grant) local = null;
-                Reset();
+                DropDraft();
+                if (!grant && !_keepRecall) ReleaseEmbedding();
                 branch.Visible = through.Visible = draft.Visible = guide.Visible = clear.Visible = manual;
                 identity.Visible = isolated;
                 relation.Visible = about.Visible = apply.Visible = undo.Visible = author;
@@ -132,11 +154,16 @@ public partial class NextWorkbench
                     consent.Text = grant ? "撤回草稿授权" : "允许读取草稿";
                 }
                 if (toggle is not null) toggle.Text = isolated ? "切到当前角色" : "切到隔离草稿";
+                Describe();
+            }
+
+            void Describe()
+            {
                 string mode = _agentSettings.Mode == AgentMode.Director ? "导演" :
                     _agentSettings.Mode == AgentMode.Developer ? "开发" : "纯文本";
                 source.Text = $"{mode} · {(isolated ? "隔离草稿" : "当前可见角色")} · " +
                     (string.IsNullOrWhiteSpace(_agentSettings.Addon) ? "默认附加词" : "自定义附加词") +
-                    (_embedding is null ? " · 语义检索未就绪" : " · 本地语义就绪");
+                    " · " + (isolated && !grant ? "草稿未授权" : _embedding?.Status ?? "内置 Yuan · 按需加载");
             }
 
             if (author)
@@ -147,11 +174,23 @@ public partial class NextWorkbench
                 consent = AiPreview.Key(switcher, "", () => { grant = !grant; RefreshScope(); });
             }
             foreach (var field in new[] { actor, branch, through })
-                field.TextChanged += _ => { local = null; Reset(); };
+                field.TextChanged += _ => DropDraft();
             foreach (var field in new[] { from, to, weight }) field.TextChanged += _ => Reset();
-            draft.TextChanged += () => { local = null; Reset(); };
+            // Godot 4.7 keeps the old first line when a scrolled selection
+            // is replaced by a shorter draft. Reset during removal, before
+            // TextEdit recalculates wrapping for the pasted lines.
+            draft.LinesEditedFrom += (fromLine, toLine) =>
+            {
+                if (fromLine > toLine && draft.GetLineCount() == 1) draft.ScrollVertical = 0;
+            };
+            draft.TextChanged += () =>
+            {
+                if (draft.GetLineCount() == 1 && draft.GetLine(0).Length == 0) draftIndex = null;
+                local = null;
+                Reset();
+            };
             question.TextChanged += Reset;
-            panel.Invalidated = Reset;
+            panel.Invalidated = DropDraft;
             RefreshScope();
             if (author) branch.GrabFocus();
             else if (isolated) actor.GrabFocus();
@@ -182,18 +221,12 @@ public partial class NextWorkbench
                     { panel.Status.Text = "请核对授权、标签和非零权重（−1 至 2）。"; return; }
                     trial = new(from.Text.Trim(), to.Text.Trim(), amount);
                 }
-                AiHistory history = isolated ?
-                    new DraftScope(branch.Text.Trim(), name, end, author ? draft.Text : "", grant && author)
-                        .Select(_embedding, input, trial ?? local) :
-                    DialogueHistory(_frame, input, true, trial);
-                // Read only the UI's published observation. No binding, VM
-                // mailbox, speculative grant, request ticket or connection test.
+                AiHistory history = !isolated ? DialogueHistory(_frame, input, true, trial) :
+                    !grant || !author ? new([], null) :
+                    (draftIndex ??= new DraftIndex(Embedding)).Select(branch.Text.Trim(), name, end,
+                        draft.Text, input, trial ?? local);
                 var policy = CurrentAgentPolicy(_frame);
-                bool vector = CanDescribeVector(policy);
-                var scope = new AgentVmScope(!isolated && EmueraThread.AgentTarget(_frame) is not null, [], null);
-                string ids = _frame is not null && policy.Allows(AgentMode.Director) ? AgentPresentationIds(Array.Empty<int>()) : "";
-                var system = AgentSystem(AgentChannel.Dialogue, policy, scope, DialogueTask, ids, vector, _agentSettings);
-                var job = DialogueJob(system, name, input, history);
+                var job = PreviewDialogueJob(policy, isolated, name, input, history);
                 long version = _connectionVersion;
                 var frame = _frame;
                 panel.Status.Text = "正在本机检索、分词与组装…";
@@ -206,6 +239,7 @@ public partial class NextWorkbench
                     var prepared = await Task.Run(() => AiContext.Prepare(job, stop.Token), stop.Token);
                     if (!CurrentPreview(panel, stop) || version != _connectionVersion || !ReferenceEquals(_frame, frame) ||
                         !isolated && speaker != VisibleAiActor()) return;
+                    Describe();
                     report.Text = prepared.Describe(job.Window);
                     report.ScrollVertical = 0;
                     bool available = !isolated && _aiEnabled && _aiShare && AiEndpoint() is not null && _aiUsed < AiLimit &&
@@ -219,7 +253,7 @@ public partial class NextWorkbench
                     {
                         pending = trial == prepared.CheckedFix ? trial : null;
                         apply.Disabled = pending is null;
-                        panel.Status.Text = pending is null ? "标签未在授权范围内共同就绪，无法确认。" : "已预览单条关系 · 尚未生效";
+                        panel.Status.Text = pending is null ? "授权范围内没有有效的局部归属变化，无法确认。" : "已预览单条关系 · 尚未生效";
                     }
                 }
                 catch (OperationCanceledException) { }

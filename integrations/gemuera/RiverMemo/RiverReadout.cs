@@ -21,12 +21,18 @@ internal sealed partial class RiverMemo
             double Affinity(int id) => id == parent ? 1 : Dot(tags[parent].Vector, tags[id].Vector);
             double raw = Dot(tags[parent].Vector, c.Body);
             foreach (int key in c.Keys) raw = Math.Max(raw, Affinity(key));
-            double revised = fix is { Weight: > 0 }
+            // A local author can strengthen measured membership, never create
+            // a relationship from a zero natural gate.
+            double revised = raw > .50 && fix is { Weight: > 0 }
                 ? Math.Min(1, raw + fix.Weight * Math.Max(0, Affinity(fix.Target) - raw)) : raw;
             natural = Math.Min(natural, Clamp((raw - .50) / .22));
             live = Math.Min(live, Clamp((revised - .50) / .22));
         }
-        if (parents.Count == 1 && ordinary.Any(e => e.From == focus && e.Relative >= .015 && c.Keys.Contains(e.To)))
+        // Exact focus uses only its observed active ordinary edge. Unlike
+        // transport and the proxy, it does not require global completeness.
+        if (parents.Count == 1 && focus >= 0 && tags[focus].Hop == 0 && tags[focus].Energy > 0 &&
+            c.Keys.Any(id => tags[id].Hop == 1 && observed.TryGetValue((focus, id), out var edge) &&
+                !edge.Shortcut && !edge.Return && edge.Relative >= .015 && edge.Conductance > 0))
             live = natural = 1;
         // Negative weight requires an exact full-query focus. Possession of the
         // target itself protects a candidate from a counter-witness.
@@ -245,7 +251,7 @@ internal sealed partial class RiverMemo
         double basis = Base(final), score = Clamp(basis + path + graph);
         double before = final == natural ? score : Clamp(Base(natural) + path + graph);
         return new(c.Record, score, basis, path, graph, before, final != natural) {
-            Similarity = c.Similarity, NaturalGate = natural, FinalGate = final,
+            Similarity = c.Similarity, Measured = measured, NaturalGate = natural, FinalGate = final,
             BeforeProxy = Clamp(basis + path + self)
         };
     }

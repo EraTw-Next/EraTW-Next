@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import struct
 import zlib
@@ -392,8 +393,28 @@ def fixture_image() -> bytes:
             + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
 
-def digest(data: bytes) -> str:
+def digest(data: bytes | Path) -> str:
+    if isinstance(data, Path):
+        with data.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
     return hashlib.sha256(data).hexdigest()
+
+
+def yuan_assets(folder: Path) -> dict[str, str]:
+    """Only the frozen, fully verified model directory can enter the overlay."""
+    manifest = folder / "manifest.json"
+    expected = "d684cd9adc88adabb5ae7296c87aedc378afb6c7c27926f88c1ad3f1c3ec822b"
+    if folder.is_symlink() or manifest.is_symlink() or not manifest.is_file() or digest(manifest) != expected:
+        raise ValueError("Restore the pinned Yuan payload before packaging (tools/yuan).")
+    files = {name: data["sha256"] for name, data in json.loads(manifest.read_bytes())["files"].items()}
+    files[manifest.name] = expected
+    if {item.name for item in folder.iterdir()} != files.keys():
+        raise ValueError("Only the pinned model, tokenizer and notices may be packaged.")
+    for name, checksum in files.items():
+        path = folder / name
+        if path.is_symlink() or not path.is_file() or digest(path) != checksum:
+            raise ValueError(f"Invalid Yuan payload: {name}")
+    return files
 
 
 N01_PATHS = tuple("Scripts/Emuera/" + path for path in (
@@ -525,7 +546,7 @@ def compose(upstream: Path, own: Path) -> None:
         path: subprocess.check_output(["git", "show", f"{PIN}:{path}"], cwd=upstream)
         for path in (THREAD, PRINT, PRINT_INSTRUCTIONS, HOST, LAUNCHER, ENGINE_UI, CONTENT, VARIABLE, UTILS, READER, SURFACE, CANVAS, STATE, CALLED, BUTTON, SCRIPT, BUFFER, PART, STYLED, SAVE, CONTEXT, DISPLAY_LINE, DISPLAY_IMAGE, DISPLAY_SHAPE, DISPLAY_BOX, stream_path, REGEX_PATH, *EXTRA_PATHS, *N01_PATHS)
     }
-    desired: dict[str, bytes] = {}
+    desired: dict[str, bytes | Path] = {}
     for path, raw in originals.items():
         text = raw.decode("utf-8-sig").replace("\r\n", "\n")
         if path == PRINT_INSTRUCTIONS:
@@ -665,6 +686,10 @@ def compose(upstream: Path, own: Path) -> None:
     desired[project] = replace_once(host, '</Project>', '''  <ItemGroup>
     <Compile Remove="Next/kojo-core/**;Next/**/bin/**;Next/**/obj/**" />
     <ProjectReference Include="Next/kojo-core/EraTW.Next.KojoCore.csproj" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.ML.Tokenizers" Version="1.0.2" GeneratePathProperty="true" />
+    <EmbeddedResource Include="$(PkgMicrosoft_ML_OnnxRuntime)/LICENSE;$(PkgMicrosoft_ML_OnnxRuntime)/ThirdPartyNotices.txt" Link="Notices/OnnxRuntime/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(PkgMicrosoft_ML_Tokenizers)/LICENSE;$(PkgMicrosoft_ML_Tokenizers)/THIRD-PARTY-NOTICES.TXT" Link="Notices/Tokenizers/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>''').encode('utf-8')
     desired['Next/kojo-core/' + core_project.name] = core_bytes
@@ -673,13 +698,20 @@ def compose(upstream: Path, own: Path) -> None:
         if file.is_file() and not {'bin', 'obj'}.intersection(relative.parts):
             desired['Next/kojo-core/' + relative.as_posix()] = file.read_bytes()
     overlay = own / "integrations/gemuera"
+    # Restoration is a build operation. Players never locate or fetch a model.
+    # A source-only checkout can still run the ordinary literal fallback.
+    yuan = overlay / "media/yuan"
+    assets = yuan_assets(yuan) if yuan.exists() or yuan.is_symlink() else {}
+    for name in assets:
+        desired["Next/media/yuan/" + name] = yuan / name
     desired["Next/AgentPrompt.Default.g.cs"] = agent_prompt_source(overlay / 'agent.md')
     for file in sorted(overlay.rglob("*"), key=lambda p: p.relative_to(overlay).as_posix()):
         rel = file.relative_to(overlay)
         if not file.is_file() or {'bin', 'obj'}.intersection(rel.parts):
             continue
         relative = rel.as_posix()
-        if relative == 'agent.md' or (rel.parts[0] in ('KojoHost', 'N01Compat') and file.suffix != '.cs'):
+        if (relative.startswith('media/yuan/') or relative == 'agent.md' or
+                (rel.parts[0] in ('KojoHost', 'N01Compat') and file.suffix != '.cs')):
             continue
         data = file.read_bytes()
         if relative.startswith("fixture/"):
@@ -692,26 +724,31 @@ def compose(upstream: Path, own: Path) -> None:
         if not (name in originals or (name.startswith("Next/") and ".." not in Path(name).parts)):
             raise ValueError("Invalid managed build path.")
         path = upstream / name
-        if path.is_symlink() or not path.is_file() or digest(path.read_bytes()) != expected:
+        if path.is_symlink() or not path.is_file() or digest(path) != expected:
             raise ValueError(f"Managed source was edited; refusing to overwrite: {name}")
     for name in desired:
         path = upstream / name
         if name not in previous and path.exists():
             if name not in originals or path.read_bytes() != originals[name]:
                 raise ValueError(f"Unmanaged source would be overwritten: {name}")
+    hashes = {name: assets[data.name] if isinstance(data, Path) else digest(data)
+              for name, data in desired.items()}
     # Every hook and every prior managed file is validated before the first write.
     for name, data in desired.items():
         path = upstream / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists() or path.read_bytes() != data:
+        if isinstance(data, Path):
+            if previous.get(name) != hashes[name]:
+                shutil.copyfile(data, path)
+                if digest(path) != hashes[name]:
+                    raise ValueError(f"Model changed during staging: {name}")
+        elif not path.exists() or path.read_bytes() != data:
             path.write_bytes(data)
     for name in previous.keys() - desired.keys():
         (upstream / name).unlink()
-    marker.write_text(json.dumps({"upstream": PIN, "files": {
-        name: digest(data) for name, data in desired.items()
-    }}, sort_keys=True, indent=2), encoding="utf-8")
+    marker.write_text(json.dumps({"upstream": PIN, "files": hashes}, sort_keys=True, indent=2), encoding="utf-8")
     print(json.dumps({"upstream": PIN, "overlay": "integrations/gemuera",
-        "modifiedUpstreamFiles": list(originals), "idempotent": True,
+        "modifiedUpstreamFiles": list(originals), "idempotent": True, "yuan": bool(assets),
         "note": "Parser, world state, timers, saves and canary lifecycle remain upstream-owned."}))
 
 

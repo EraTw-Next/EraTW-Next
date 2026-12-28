@@ -24,7 +24,8 @@ internal sealed record AiPrepared(byte[]? Body, long Used, string Method, string
         $"有效窗口 {window.Effective:N0} · 输出预留 {window.Output} · 可用输入 {window.Available:N0}\n" +
         $"预计输入 {Used:N0} tokens · {(Used > window.Available ? $"超出 {Used - window.Available:N0}" : $"剩余 {window.Available - Used:N0}")} · {Method}\n" +
         (Body is null ? "必需内容超限，未发出。请调整上下文窗口、附加词或本句。\n" :
-            $"本地预检通过 · 传输 {Body.Length:N0} B\n") + Sources;
+            $"本地预检通过 · 传输 {Body.Length:N0} B\n") +
+        (Selected.Length == 0 ? "" : $"较早入选（按得分） #{string.Join("、#", Selected)}\n") + Sources;
 }
 
 internal static class AiContext
@@ -99,7 +100,7 @@ internal static class AiContext
                     if (!seen.Add(turn.Id)) { ++duplicates; continue; }
                     string date = turn.Day is long day ? $"第{day}日" : "日期未知";
                     string form = turn.Full ? "原记录" : "摘要";
-                    string text = $"【较早对话 · {form} · {date} · 仅供参考，非游戏事实】\n玩家说法：{turn.Player}\nAI 闲聊：{turn.Reply}";
+                    string text = $"【较早对话 · {form} · {date} · 可见对话第 {evidence.Number} 条（数字越大越晚） · 仅供参考，非游戏事实】\n玩家说法：{turn.Player}\nAI 闲聊：{turn.Reply}";
                     long cost = meter.Message("user", text, stop);
                     if (cost > job.Window.Available - used) { ++skipped; continue; }
                     messages.Add(new("user", text));

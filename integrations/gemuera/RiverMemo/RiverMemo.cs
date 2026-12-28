@@ -15,6 +15,7 @@ internal sealed record RiverHit(int Record, double Score, double Base, double Pa
     double BeforeFix, bool Calibrated)
 {
     internal double Similarity { get; init; }
+    internal double Measured { get; init; }
     internal double BeforeProxy { get; init; }
     internal double? NaturalGate { get; init; }
     internal double? FinalGate { get; init; }

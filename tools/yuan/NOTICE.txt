@@ -1,0 +1,10 @@
+Yuan-embedding-2.0-zh by IEITYuan
+https://huggingface.co/IEITYuan/Yuan-embedding-2.0-zh/tree/fb4ab1ed9d3447b64c79e305c8913340327668b5
+Original model and tokenizer distributed under Apache License 2.0 per the model card.
+See LICENSE-Apache-2.0.txt.
+
+Modified for EraTW-Next: exported the original BERT model with masked mean
+pooling, the original 1024 to 1792 linear projection including bias, and L2
+normalization to ONNX. Dynamically quantized the transformer MatMul weights
+to per-channel INT8. Projection, pooling and normalization remain FP32.
+The tokenizer assets are unmodified. No endorsement by IEITYuan is implied.
