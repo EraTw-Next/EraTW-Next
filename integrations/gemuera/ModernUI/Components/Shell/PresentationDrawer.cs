@@ -4,7 +4,7 @@ using Godot;
 
 namespace EraTW.Next.GEmuera;
 
-/// <summary>One focus scope, one scroll port and five persistent pages. The host owns Back and focus return.</summary>
+/// <summary>Five preference pages share a scroll port. The last category expands into the author's workspace.</summary>
 internal sealed partial class PresentationDrawer : CanvasLayer
 {
     private readonly ColorRect _scrim = new() { MouseForcePassScrollEvents = false };
@@ -17,7 +17,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FollowFocus = true
     };
     private readonly VBoxContainer[] _pages = new VBoxContainer[SettingsPages.Titles.Length];
-    private readonly Button[] _tabs = new Button[SettingsPages.Titles.Length];
+    private readonly Button[] _tabs = new Button[SettingsPages.Titles.Length + 1];
     private readonly Label _status = Text("", 15, "FolioValue");
     private readonly Label _keys = Text("", 14, "FolioNote");
     private IPresentationSettings _settings = null!;
@@ -31,6 +31,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
     public event Action<bool>? OpenChanged;
     public event Action<string, string, string, Action>? ConfirmRequested;
     public event Action? BackRequested;
+    public event Action? AuthorRequested;
     public int CurrentPage { get; private set; }
 
     internal void Bind(IPresentationSettings settings, FolioSkin[] skins, Func<int> readSkin)
@@ -76,19 +77,22 @@ internal sealed partial class PresentationDrawer : CanvasLayer
         for (int i = 0; i < _tabs.Length; ++i)
         {
             int index = i;
-            string caption = SettingsPages.Titles[i];
-            var tab = _tabs[i] = ActionButton(nav, $"SettingsPage{i}", caption, () => SelectPage(index), toggle: true);
+            bool author = i == _pages.Length;
+            string caption = author ? "作者工作台" : SettingsPages.Titles[i];
+            var tab = _tabs[i] = ActionButton(nav, author ? "SettingsAuthor" : $"SettingsPage{i}",
+                caption, () => EnterCategory(index), toggle: !author);
             tab.AccessibilityName = caption;
             tab.Alignment = HorizontalAlignment.Left;
             tab.TooltipText = $"{caption}   Ctrl + {index + 1}";
             tab.ThemeTypeVariation = "FolioTab";
-            tab.Draw += () => DrawTab(tab, index);
+            tab.Draw += () => DrawTab(tab, author ? "稿" : "一二三四五"[index].ToString());
             Fit += small =>
             {
-                tab.Text = small ? caption : "　　  " + caption;
-                tab.AddThemeFontSizeOverride("font_size", small ? 15 : 20);
-                tab.CustomMinimumSize = small ? new(134, 36) : new(224, 52);
+                tab.Text = (small ? "" : "　　  ") + tab.Text.TrimStart();
+                tab.AddThemeFontSizeOverride("font_size", small ? 15 : 19);
+                tab.CustomMinimumSize = small ? new(134, 34) : new(224, 46);
             };
+            if (author) continue;
             _pages[i] = Column(pages);
             _pages[i].Visible = false;
         }
@@ -111,7 +115,7 @@ internal sealed partial class PresentationDrawer : CanvasLayer
             _paper.ContentMarginLeft = _paper.ContentMarginRight = small ? 12 : 26;
             _paper.ContentMarginTop = _paper.ContentMarginBottom = small ? 10 : 16;
             stack.AddThemeConstantOverride("separation", small ? 6 : 10);
-            nav.AddThemeConstantOverride("separation", small ? 5 : 9);
+            nav.AddThemeConstantOverride("separation", small ? 4 : 7);
             body.AddThemeConstantOverride("separation", small ? 9 : 20);
             inset.AddThemeConstantOverride("margin_right", small ? 5 : 12);
             _reset.CustomMinimumSize = new(small ? 134 : 224, small ? 34 : 40);

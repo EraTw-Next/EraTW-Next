@@ -73,6 +73,15 @@ public partial class NextWorkbench
 
     public override void _Notification(int what)
     {
+        if (what == NotificationWMGoBackRequest)
+        {
+            if (!_closing && !_privacy && _shortcuts != null)
+            {
+                using var back = new InputEventKey { Keycode = Key.Escape, Pressed = true };
+                BackFromPresentation(back);
+            }
+            return;
+        }
         if (what != NotificationWMCloseRequest) return;
         if (_nativeMain is null) _ = CloseStartupAsync(_startupRecovery != null ? 2 : 0);
         else _ = CloseAsync(0);

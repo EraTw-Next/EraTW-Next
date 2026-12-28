@@ -29,17 +29,24 @@ public partial class NextWorkbench
     private void OnSheetChanged()
     {
         InterruptGesture();
-        _mapNavigation?.SetProcessInput(!_confirm.Visible && !_privacy);
-        _drawer.SetProcessInput(!_confirm.Visible && !_privacy);
-        _checkpointPanel?.SetProcessInput(!_confirm.Visible && !_privacy);
-        _diagnosticSheet.SetProcessInput(!_confirm.Visible && !_privacy);
-        _tools.SetProcessInput(!_confirm.Visible && !_privacy);
+        SyncSheetInput();
         _boot.SetDrawerOpen(DrawerOpen || SheetOpen || AuthorOpen);
         if (_nativeMain == null) return;
         SyncPanelInput();
         ObserveSceneMedia();
         RenderCharacterArt();
         PlaceFloatingWindows();
+    }
+
+    private void SyncSheetInput()
+    {
+        bool enabled = !_privacy && !_confirm.Visible;
+        _drawer.Suspend(_privacy || AuthorOpen);
+        _drawer.SetProcessInput(enabled && !AuthorOpen);
+        _mapNavigation?.SetProcessInput(enabled);
+        _checkpointPanel?.SetProcessInput(enabled);
+        _diagnosticSheet.SetProcessInput(enabled);
+        _tools.SetProcessInput(enabled);
     }
 
     private void ConfirmUi(string title, string details, string label, Action commit)

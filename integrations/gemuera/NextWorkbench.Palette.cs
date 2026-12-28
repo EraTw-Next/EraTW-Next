@@ -376,7 +376,7 @@ public partial class NextWorkbench
             if (!_privacy && !_shortcuts.Covered) BackFromOverlay();
             return;
         }
-        if (PresentationOwnsInput) return;
+        if (_nativeMain == null || PresentationOwnsInput) return;
         if (MediaPanelOpen || _readingDialog is { Visible: true }) return;
         if (RouteReadingZoom(@event)) { GetViewport().SetInputAsHandled(); return; }
         if (ReadingHistory) { RouteHistoryInput(@event); return; }

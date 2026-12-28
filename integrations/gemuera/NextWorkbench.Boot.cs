@@ -20,8 +20,8 @@ public partial class NextWorkbench
     private void BeginPresentation()
     {
         GetTree().AutoAcceptQuit = false;
+        GetTree().QuitOnGoBack = false;
         SetProcess(false);
-        SetProcessInput(false);
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _mute = new PresentationMute();
         LoadReadingPreferences();

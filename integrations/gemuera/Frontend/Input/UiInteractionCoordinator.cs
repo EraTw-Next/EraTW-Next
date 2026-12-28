@@ -29,7 +29,10 @@ internal sealed class UiInteractionCoordinator<T>(Func<T, bool> restore, Action 
     public bool Concealed { get; private set; }
     public bool BlocksFloating => Concealed || _entries.Count != 0;
 
-    private static int Depth(UiLayer layer) => layer switch {
+    private int Depth(UiLayer layer) => layer switch {
+        // A direct author visit replaces a peer. From preferences the same
+        // workspace is a child, so Back preserves the page and its scroll.
+        UiLayer.Authoring when _entries.Count != 0 && _entries[0].Layer == UiLayer.Settings => 1,
         UiLayer.Secondary => 1, UiLayer.Search => 2, UiLayer.Dropdown => 3,
         UiLayer.Confirmation => 4, _ => 0
     };

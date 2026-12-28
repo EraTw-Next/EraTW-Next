@@ -47,7 +47,6 @@ public partial class NextWorkbench
         bool headless = DisplayServer.GetName() == "headless";
         string? probe = headless ? args.FirstOrDefault(a => a.StartsWith(probePrefix, StringComparison.Ordinal)) : null;
         SetProcess(false);
-        SetProcessInput(false);
         if (headless && probe is null)
         {
             GD.PushError(detailText ?? reason);
@@ -117,7 +116,7 @@ public partial class NextWorkbench
         quit.Pressed += () => _ = CloseStartupAsync(2);
         skin.Apply(quit);
         actions.AddChild(quit);
-        (pick ?? quit).GrabFocus();
+        if (!_overlays.BlocksFloating) (pick ?? quit).GrabFocus();
         ApplyRequestedWindowSize();
         if (probe is not null) _ = ProbeStartupRecoveryAsync(probe[probePrefix.Length..], canReselect, reason, detail);
     }

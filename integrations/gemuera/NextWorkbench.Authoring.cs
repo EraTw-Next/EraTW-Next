@@ -12,6 +12,7 @@ public partial class NextWorkbench
     {
         AddChild(_authorLayer);
         _boot.AuthorRequested += OpenAuthoring;
+        _drawer.AuthorRequested += OpenAuthoring;
     }
 
     private void OpenAuthoring()
@@ -24,23 +25,19 @@ public partial class NextWorkbench
             _authorLayer.AddChild(_workbench);
             _workbench.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             _workbench.Bind(_modernSlots.Authoring());
-            _workbench.CloseRequested += () =>
-            {
-                DismissAuthoring();
-                _overlays.Closed(UiLayer.Authoring);
-            };
+            _workbench.CloseRequested += () => { if (_overlays.Top == UiLayer.Authoring) _overlays.Back(); };
         }
         _authorLayer.Show();
         _scroll?.PauseForGesture();
         OnSheetChanged();
-        _workbench.Activate(BootOwnsInput);
+        _workbench.Activate(BootOwnsInput, DrawerOpen);
     }
 
     // Tab switches keep the draft. Closing the application must account for it
     // even if the last surface was the title or a live game.
     private bool AllowAuthorExit(int code)
     {
-        if (code != 0 || _workbench is not { } panel) return true;
+        if (_workbench is not { } panel) return true;
         if (panel.Saving) return false;
         if (!panel.HasDraft) return true;
         if (_privacy) return false;
@@ -49,7 +46,7 @@ public partial class NextWorkbench
             panel.ConfirmExit(() =>
             {
                 panel.Shutdown();
-                _ = _nativeMain == null ? CloseStartupAsync(0) : CloseAsync(0);
+                _ = _nativeMain == null ? CloseStartupAsync(code) : CloseAsync(code);
             });
         return false;
     }
@@ -58,6 +55,7 @@ public partial class NextWorkbench
     {
         _workbench?.Suspend();
         _authorLayer.Hide();
+        if (_workbench != null) _drawer.SetAuthorDocument(_workbench.Document, _workbench.HasDraft);
         OnSheetChanged();
     }
 }

@@ -97,10 +97,12 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         return true;
     }
     public bool Saving => _saving;
+    internal string? Document => _story?.Path;
 
-    public void Activate(bool fromTitle = false)
+    public void Activate(bool fromTitle = false, bool fromSettings = false)
     {
-        _close.Text = fromTitle ? "返回标题" : "返回游玩";
+        _title.Text = fromSettings ? "设置  /  作者工作台" : "作者工作台";
+        _close.Text = fromSettings ? "返回设置" : fromTitle ? "返回标题" : "返回游玩";
         Show();
         SetProcessInput(true);
         SetProcess(true);
@@ -123,8 +125,8 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         if (_picker != null) { CancelPicker(); return; }
         if (_question.Visible) { FinishQuestion(false); return; }
         if (_saving || AwaitComposition()) return;
-        Suspend();
-        CloseRequested?.Invoke();
+        if (CloseRequested != null) CloseRequested.Invoke();
+        else Suspend();
     }
 
     public void Suspend()

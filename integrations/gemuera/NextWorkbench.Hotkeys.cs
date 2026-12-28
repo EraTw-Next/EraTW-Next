@@ -55,7 +55,6 @@ public partial class NextWorkbench
         _diagnosticSheet.Suspend(_privacy);
         _tools.Suspend(_privacy);
         _confirm.Suspend(_privacy);
-        _drawer.Suspend(_privacy);
         _mapNavigation?.Suspend(_privacy);
         if (_privacy) _cancelMediaPicker?.Invoke();
         if (AuthorOpen && _workbench != null)
@@ -63,11 +62,7 @@ public partial class NextWorkbench
             if (_privacy) _workbench.CancelPicker();
             _workbench.Visible = !_privacy;
         }
-        _checkpointPanel?.SetProcessInput(!_confirm.Visible && !_privacy);
-        _diagnosticSheet.SetProcessInput(!_privacy && !_confirm.Visible);
-        _tools.SetProcessInput(!_privacy && !_confirm.Visible);
-        _mapNavigation?.SetProcessInput(!_confirm.Visible && !_privacy);
-        _drawer.SetProcessInput(!_privacy && !_confirm.Visible);
+        SyncSheetInput();
         _boot.SetPrivacy(_privacy);
         if (!_privacy) _overlays.Reveal();
         if (_nativeMain == null) return;

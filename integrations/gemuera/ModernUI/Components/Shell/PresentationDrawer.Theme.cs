@@ -117,12 +117,12 @@ internal sealed partial class PresentationDrawer
         }
     }
 
-    private void DrawTab(Button key, int index)
+    private void DrawTab(Button key, string mark)
     {
         if (_compact == true) return;
         var center = new Vector2(28, key.Size.Y * .5f);
-        var c = key.ButtonPressed ? _skin.Gold : _skin.Muted;
-        key.DrawString(_titleFont, center + new Vector2(-9, 6), "一二三四五"[index].ToString(),
+        var c = key.ButtonPressed || key == _tabs[^1] ? _skin.Gold : _skin.Muted;
+        key.DrawString(_titleFont, center + new Vector2(-9, 6), mark,
             HorizontalAlignment.Center, 18, 16, c);
         if (key.ButtonPressed)
         {

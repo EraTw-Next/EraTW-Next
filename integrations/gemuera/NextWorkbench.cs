@@ -222,7 +222,6 @@ public partial class NextWorkbench : Control
         if (_traceProjection)
             GD.Print($"ERATW_BOOT_PCM start={startSkips} stage={stageSkips} scroll={scrollSkips} services={_boot.PcmSkips ?? -1}");
         SetProcess(true);
-        SetProcessInput(true);
         ApplyRequestedWindowSize();
         if (OS.GetCmdlineUserArgs().Contains("--next-w1-gpu-baseline"))
             _ = PrintGraphicsBaselineAsync();

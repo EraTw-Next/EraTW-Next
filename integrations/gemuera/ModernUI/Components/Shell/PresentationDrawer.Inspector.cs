@@ -61,7 +61,7 @@ internal sealed partial class PresentationDrawer
                 break;
             case 3:
                 _inspectorTitle.Text = "设置中心快捷键";
-                _summary.Text = "Ctrl + 1–5    选择分类\nCtrl + G       分组直达\nEsc              返回上层";
+                _summary.Text = "Ctrl + 1–5    选择分类\nCtrl + 6        作者工作台\nCtrl + G       分组直达\nEsc              返回上层";
                 break;
             case 4:
                 _inspectorTitle.Text = "高级选项";

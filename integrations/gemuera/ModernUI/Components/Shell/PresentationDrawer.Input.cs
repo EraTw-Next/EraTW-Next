@@ -155,13 +155,12 @@ internal sealed partial class PresentationDrawer
         }
         if (key.Pressed && !key.Echo) _revealKeys.Remove(code);
         if (key.CtrlPressed && !key.MetaPressed && !key.AltPressed && !key.ShiftPressed &&
-            code is Key.Key1 or Key.Key2 or Key.Key3 or Key.Key4 or Key.Key5)
+            code is >= Key.Key1 and <= Key.Key6)
         {
             viewport.SetInputAsHandled();
             if (key.Pressed && !key.Echo)
             {
-                SelectPage((int)code - (int)Key.Key1);
-                FocusPage();
+                EnterCategory((int)code - (int)Key.Key1, focusPage: true);
             }
             return;
         }
@@ -191,13 +190,18 @@ internal sealed partial class PresentationDrawer
             int step = code is Key.Up or Key.Left || code == Key.Tab && key.ShiftPressed ? -1 : 1;
             int tab = owner is Button button ? Array.IndexOf(_tabs, button) : -1;
             if (tab >= 0 && code is Key.Up or Key.Down)
-                SelectPage((tab + step + _tabs.Length) % _tabs.Length);
+            {
+                int next = (tab + step + _tabs.Length) % _tabs.Length;
+                // Browsing the rail must not launch the editor.
+                if (next == _pages.Length) _tabs[next].GrabFocus();
+                else SelectPage(next);
+            }
             else if (code is Key.Left or Key.Right && owner != null && _steps.TryGetValue(owner, out var change))
             {
                 if (ReadyToChange(owner)) change(step);
                 else _revealKeys.Add(code);
             }
-            else if (tab >= 0 && code == Key.Right) { SelectPage(tab); FocusPage(); }
+            else if (tab >= 0 && code == Key.Right) EnterCategory(tab, focusPage: true);
             else if (code == Key.Left) _tabs[CurrentPage].GrabFocus();
             else MoveFocus(owner, step);
             return;
