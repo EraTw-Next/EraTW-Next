@@ -11,6 +11,18 @@ public partial class NextWorkbench
     private static PresentationWaitKey KeyOf(NativeFrame frame) => new(frame.SessionId, frame.RequestId,
         frame.Revision, frame.LoadEpoch, frame.ContentEpoch, frame.ButtonGeneration, frame.DecisionId);
 
+    // A wait can survive a round trip through agent control. Read ownership at
+    // both ends of a gesture, independently of the final command dispatch.
+    private static long? PlayerGestureEpoch(NativeFrame? shown, bool timedRoute = false)
+    {
+        if (shown == null || NextBridge.Observe() is not { Ended: false, Error: null,
+            InputControl: { Owner: "player", Pending: false, Permit: null } access } live) return null;
+        if (live.SameInput(shown)) return access.Epoch;
+        // The presenter can still be binding the next tick of the same route.
+        return timedRoute && shown is { FunctionName: "COM400", TimeoutMs: > 0 } &&
+            live.RequestId > shown.RequestId && SameRouteWait(KeyOf(shown), live) ? access.Epoch : null;
+    }
+
     private PresentationWaitKey? CurrentCommandWait()
     {
         if (_closing || _transitioning || _privacy || _shown is not { Ended: false, Error: null } frame ||

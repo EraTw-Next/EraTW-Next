@@ -24,21 +24,22 @@ public partial class NextWorkbench
             ? new(frame.SessionId, decision, personId, choice) : null;
     }
 
-    private (Button Button, PresentationWaitKey Wait, TargetIntent? Target, ConversationIntent? Talk)? _peoplePress;
+    private (Button Button, PresentationWaitKey Wait, long Epoch, TargetIntent? Target, ConversationIntent? Talk)? _peoplePress;
 
     private void BindPeoplePress(Button button, Action activate)
     {
         UiButtons.GuardPress(button, () =>
         {
-            _peoplePress = _shown is { } shown && CurrentCommandWait() == KeyOf(shown)
-                ? (button, KeyOf(shown), _shownTargetIntent, _shownConversation) : null;
+            _peoplePress = _shown is { } shown && CurrentCommandWait() == KeyOf(shown) &&
+                PlayerGestureEpoch(shown) is long epoch
+                ? (button, KeyOf(shown), epoch, _shownTargetIntent, _shownConversation) : null;
         }, () => { if (_peoplePress?.Button == button) _peoplePress = null; });
         button.Pressed += () =>
         {
             var held = _peoplePress;
             _peoplePress = null;
             if (held is { } press && press.Button == button && _shown is { } shown &&
-                press.Wait == KeyOf(shown) && press.Wait == CurrentCommandWait() &&
+                press.Wait == KeyOf(shown) && press.Wait == CurrentCommandWait() && press.Epoch == PlayerGestureEpoch(shown) &&
                 press.Target == _shownTargetIntent && press.Talk == _shownConversation)
                 activate();
         };

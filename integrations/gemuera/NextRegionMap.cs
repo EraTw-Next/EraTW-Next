@@ -206,11 +206,15 @@ public partial class NextRegionMap : VBoxContainer
         _scroll.AddChild(_rows);
         // A responsive layout can clip a focused row without moving focus.
         // Re-align on resize only, so normal wheel browsing remains free.
-        _scroll.Resized += () =>
+        void RevealFocusedExit()
         {
             if (_scroll.IsInsideTree() && _scroll.GetViewport().GuiGetFocusOwner() is Button focused &&
                 focused.GetParent() == _rows) ChoiceVisibility.Reveal(_scroll, focused);
-        };
+        }
+        _scroll.Resized += RevealFocusedExit;
+        // At Resized the bar can still clamp against the old page size.
+        // Changed observes the new range, not a wheel-induced value change.
+        _scroll.GetVScrollBar().Changed += RevealFocusedExit;
         _scroll.GetVScrollBar().ValueChanged += _ =>
         {
             if (_inspectionPress?.GetParent() == _rows) CancelInspectionPress();

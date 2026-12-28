@@ -31,7 +31,10 @@ internal sealed partial class MapNavigationOverlay : Control
     private bool _small;
     private int _generation;
     private (Key Key, string Query)? _searchPress;
-    private Button? _armedDestination;
+    // A standalone map can report local selections. A host-bound map must
+    // see uninterrupted player control before it reports a destination.
+    internal Func<long?>? GestureEpoch { private get; init; }
+    private (Button Key, long? Epoch)? _armedDestination;
 
     internal void CancelGesture()
     {
@@ -375,9 +378,9 @@ internal sealed partial class MapNavigationOverlay : Control
         Button button = null!;
         button = Tool(_board, key, caption, () =>
         {
-            if (_armedDestination != button) return;
+            if (_armedDestination is not { } held || held.Key != button) return;
             _armedDestination = null;
-            if (button.HasFocus() && ReferenceEquals(data, Data) &&
+            if (button.HasFocus() && ReferenceEquals(data, Data) && GestureEpoch?.Invoke() == held.Epoch &&
                 ReferenceEquals(node, _preview) &&
                 MapReadable(button))
                 Navigate?.Invoke(data, node);
@@ -393,8 +396,9 @@ internal sealed partial class MapNavigationOverlay : Control
                 return;
             }
             button.GrabFocus();
-            _armedDestination = button;
-        }, () => { if (_armedDestination == button) _armedDestination = null; });
+            var epoch = GestureEpoch?.Invoke();
+            if (GestureEpoch == null || epoch.HasValue) _armedDestination = (button, epoch);
+        }, () => { if (_armedDestination?.Key == button) _armedDestination = null; });
         return button;
     }
 

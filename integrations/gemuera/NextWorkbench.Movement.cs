@@ -20,7 +20,7 @@ public partial class NextWorkbench
     private MapView? _lastObservedMap;
     private Guid _observedSession;
     private ExitIntent? _exitIntent;
-    private (Button Button, ExitIntent Route)? _routePress;
+    private (Button Button, ExitIntent Route, long? Epoch)? _routePress;
     private string? _submittedExit;
     private Button _depart = null!, _cancelDeparture = null!;
     private Label _departureStatus = null!;
@@ -28,7 +28,8 @@ public partial class NextWorkbench
     private void BindRoutePress(Button button, Action activate)
     {
         UiButtons.GuardPress(button,
-            () => _routePress = _exitIntent is { } route ? (button, route) : null,
+            () => _routePress = _exitIntent is { } route
+                ? (button, route, button == _depart ? PlayerGestureEpoch(_shown, timedRoute: true) : null) : null,
             () => _routePress = null);
         button.Pressed += () =>
         {
@@ -36,7 +37,8 @@ public partial class NextWorkbench
             _routePress = null;
             if (press is { } held && held.Button == button && _exitIntent is { } current &&
                 held.Route.Origin == current.Origin && held.Route.Candidate == current.Candidate &&
-                (held.Route.Wait == current.Wait || held.Route.Wait.SameDecision(current.Wait)))
+                (held.Route.Wait == current.Wait || held.Route.Wait.SameDecision(current.Wait)) &&
+                (button == _cancelDeparture || held.Epoch is long epoch && PlayerGestureEpoch(_shown, timedRoute: true) == epoch))
                 activate();
         };
     }

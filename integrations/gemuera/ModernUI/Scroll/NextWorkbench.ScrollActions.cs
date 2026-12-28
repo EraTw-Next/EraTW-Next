@@ -753,9 +753,7 @@ public partial class NextWorkbench
 
         // An agent can take and return control between two UI frames without
         // changing the decision or the visible choices.
-        private long? PlayerGestureEpoch() =>
-            NextBridge.Observe() is { InputControl: { Owner: "player", Pending: false, Permit: null } access } live &&
-            live.SameInput(_frame) ? access.Epoch : null;
+        private long? PlayerGestureEpoch() => NextWorkbench.PlayerGestureEpoch(_frame);
         private readonly List<(Button Key, Option Option)> _timedRows = [];
 
         private bool SideOption(Option option) =>

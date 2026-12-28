@@ -18,7 +18,11 @@ public partial class NextWorkbench
 
     private void BuildMapNavigation()
     {
-        _mapNavigation = new MapNavigationOverlay { Presenter = _modernSlots.Map };
+        _mapNavigation = new MapNavigationOverlay
+        {
+            Presenter = _modernSlots.Map,
+            GestureEpoch = () => PlayerGestureEpoch(_mapFrame, timedRoute: true)
+        };
         _modernSlots.Panels.AddChild(_mapNavigation);
         _mapNavigation.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         _shield.ProtectImage(_mapNavigation);
