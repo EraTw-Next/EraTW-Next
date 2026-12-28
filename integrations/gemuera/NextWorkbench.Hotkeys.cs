@@ -39,7 +39,8 @@ public partial class NextWorkbench
 
     private void SyncCurtain(PresentationPreferences prefs)
     {
-        bool solid = _privacy && prefs.PrivacyCurtain;
+        // Hiding the full editor must never expose the game underneath it.
+        bool solid = _privacy && (AuthorOpen || prefs.PrivacyCurtain);
         if (_shortcuts.Covered != _privacy) _shortcuts.Covered = _privacy;
         _shield.Apply(_privacy, solid);
     }

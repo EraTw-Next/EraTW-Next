@@ -26,11 +26,13 @@ public partial class NextWorkbench
             _workbench.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             _workbench.Bind(_modernSlots.Authoring());
             _workbench.CloseRequested += () => { if (_overlays.Top == UiLayer.Authoring) _overlays.Back(); };
+            _workbench.PrivacyRequested += () => TogglePrivacy(false);
         }
+        _workbench.SetSkin(ScrollView.DrawerSkins[ScrollView.DrawerTheme(_scroll)]);
         _authorLayer.Show();
         _scroll?.PauseForGesture();
         OnSheetChanged();
-        _workbench.Activate(BootOwnsInput, DrawerOpen);
+        _workbench.Activate(BootOwnsInput, DrawerOpen, _preferences.Current.PrivacyKey);
     }
 
     // Tab switches keep the draft. Closing the application must account for it

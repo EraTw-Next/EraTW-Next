@@ -25,6 +25,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     private double _debounce = -1;
 
     public event Action? CloseRequested;
+    internal event Action? PrivacyRequested;
 
     private readonly Func<bool> _composing;
     private readonly Func<LineEdit, bool> _fieldComposing;
@@ -99,10 +100,12 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
     public bool Saving => _saving;
     internal string? Document => _story?.Path;
 
-    public void Activate(bool fromTitle = false, bool fromSettings = false)
+    public void Activate(bool fromTitle = false, bool fromSettings = false, int privacyKey = 10)
     {
         _title.Text = fromSettings ? "设置  /  作者工作台" : "作者工作台";
         _close.Text = fromSettings ? "返回设置" : fromTitle ? "返回标题" : "返回游玩";
+        _hide.Text = $"遮屏 · F{privacyKey} 恢复";
+        _hide.TooltipText = $"遮住工作台与游戏并静音，单按 F{privacyKey} 恢复";
         Show();
         SetProcessInput(true);
         SetProcess(true);
@@ -125,6 +128,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         if (_picker != null) { CancelPicker(); return; }
         if (_question.Visible) { FinishQuestion(false); return; }
         if (_saving || AwaitComposition()) return;
+        if (_searchRow.Visible) { CloseFind(); return; }
         if (CloseRequested != null) CloseRequested.Invoke();
         else Suspend();
     }
@@ -282,67 +286,10 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         if (_story is { } current && SameDirectory(current.Root, _path.Text.Trim()))
         {
             _path.Text = current.Root;
-            if (HasDraft) ReconnectDraft(current);
-            else LoadStory(null, _editor.GetCaretLine() + 1, current.Path);
+            LoadStory(null, reconnect: current);
             return;
         }
         GuardDraft(() => LoadStory(null));
-    }
-
-    // Reopen the exact baseline before asking a fresh process for a proposal.
-    // The live editor text and its undo stack survive failed or conflicting reconnects.
-    private async void ReconnectDraft(AuthorStory baseline)
-    {
-        int visit = ++_visit;
-        _busy = true;
-        _checking = _saveWanted = false;
-        _debounce = -1;
-        _project = null;
-        PopulateTree();
-        RenderAnalysis(null);
-        Refresh();
-        Status("正在重新连接并核对磁盘版本…");
-        try
-        {
-            var project = await _host.ConnectAsync(baseline.Root);
-            if (visit != _visit) return;
-            if (project.Root != baseline.Root || !project.Files.Contains(baseline.Path))
-                throw new InvalidOperationException("原工程或文稿不可用。草稿已保留，可复制到安全位置。");
-            var disk = await _host.OpenAsync(baseline.Path);
-            if (visit != _visit) return;
-            if (disk.Root != baseline.Root || disk.Path != baseline.Path)
-                throw new InvalidOperationException("工程或文稿路径不一致，已保留草稿。");
-            _project = project;
-            PopulateTree();
-            if (disk.Revision != baseline.Revision)
-            {
-                MarkConflict();
-                return;
-            }
-            _story = disk;
-            _conflict = false;
-            if (project.Writable)
-            {
-                _debounce = 0;
-                Status("已恢复草稿，正在重新检查…");
-            }
-            else Status("工程目前只读。草稿已保留，可复制到安全位置。", true);
-        }
-        catch (Exception e)
-        {
-            if (visit != _visit) return;
-            _host.Disconnect();
-            Error(e);
-        }
-        finally
-        {
-            if (visit == _visit)
-            {
-                _busy = false;
-                Refresh();
-                if (IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null) FocusWorkspace();
-            }
-        }
     }
 
     private void SelectFile()
@@ -361,10 +308,11 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _filling = true;
         _files.Clear();
         _leaves.Clear();
+        string filter = _filter.Text.Trim();
         var folders = new Dictionary<string, TreeItem> { [""] = _files.CreateItem() };
         foreach (string path in _project?.Files ?? [])
         {
-            if (!path.Contains(_filter.Text, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!path.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
             var parts = path.Split('/');
             string folder = "";
             var parent = folders[""];
@@ -375,13 +323,15 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
                 {
                     section = folders[folder] = _files.CreateItem(parent);
                     section.SetText(0, parts[i]);
-                    section.SetCustomColor(0, Jade);
+                    section.SetAutowrapMode(0, TextServer.AutowrapMode.WordSmart);
+                    section.SetTooltipText(0, folder);
                     section.SetSelectable(0, false);
                 }
                 parent = section;
             }
             var leaf = _leaves[path] = _files.CreateItem(parent);
             leaf.SetText(0, parts[^1]);
+            leaf.SetAutowrapMode(0, TextServer.AutowrapMode.WordSmart);
             leaf.SetTooltipText(0, path);
             leaf.SetMetadata(0, path);
         }
@@ -408,7 +358,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _filling = false;
     }
 
-    private async void LoadStory(string? path, int targetLine = 1, string? reopen = null)
+    private async void LoadStory(string? path, int targetLine = 1, AuthorStory? reconnect = null)
     {
         bool switching = path == null;
         AuthorProject? candidate = null;
@@ -421,7 +371,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             if (path == null)
             {
                 _project = null;
-                _filter.Text = "";
+                if (reconnect == null) _filter.Text = "";
                 PopulateTree();
                 // Connecting retires the previous service. Keep the old editor
                 // read-only, including its undo history, until the new file opens.
@@ -431,12 +381,9 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
                 var project = await _host.ConnectAsync(_path.Text.Trim());
                 if (visit != _visit) return;
                 candidate = project;
-                if (reopen != null && project.Files.Contains(reopen)) path = reopen;
-                else
-                {
-                    path = project.Files.FirstOrDefault();
-                    targetLine = 1;
-                }
+                if (reconnect != null && (project.Root != reconnect.Root || !project.Files.Contains(reconnect.Path)))
+                    throw new InvalidOperationException("原文稿已不在此工程。编辑内容已保留，可复制到安全位置。");
+                path = reconnect?.Path ?? project.Files.FirstOrDefault();
                 if (path == null)
                 {
                     if (project.Errors.Length > 0 && _story != null)
@@ -453,23 +400,39 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             Status("正在读取 " + path);
             var story = await _host.OpenAsync(path);
             if (visit != _visit) return;
+            if (story.Root != (candidate ?? _project)?.Root || story.Path != path)
+                throw new InvalidOperationException("打开的文稿与所选工程不一致。");
             if (candidate != null)
             {
-                if (story.Root != candidate.Root || story.Path != path)
-                    throw new InvalidOperationException("打开的文稿与所选工程不一致。");
                 _project = candidate;
                 PopulateTree();
             }
-            Display(story);
-            if (targetLine > 1) Jump(targetLine);
-            if (_project is { Writable: false })
+            if (reconnect != null)
+            {
+                // Even a clean buffer may have redo history. A changed disk
+                // revision must be reviewed before adopting a new baseline.
+                if (story.Revision != reconnect.Revision && story.Text != _editor.Text)
+                {
+                    MarkConflict();
+                    return;
+                }
+                AcceptBaseline(story);
+                if (_dirty)
+                    Status(_project!.Writable ? "已恢复草稿，正在重新检查…" : "工程只读。已保留草稿，可复制到安全位置。", !_project.Writable);
+            }
+            else
+            {
+                Display(story);
+                if (targetLine > 1) Jump(targetLine);
+            }
+            if (!_dirty && _project is { Writable: false })
                 Status("只读工程。要编辑和保存，请打开由作者编辑器创建的独立工程。");
         }
         catch (Exception e)
         {
             if (visit == _visit)
             {
-                if (switching && _story == null && candidate != null && _host.Connected)
+                if (switching && reconnect == null && _story == null && candidate != null && _host.Connected)
                 {
                     // A bad first document does not invalidate its siblings.
                     // Only expose the new tree when no earlier editor needs recovery.
@@ -495,25 +458,42 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         }
         finally
         {
-            if (visit == _visit) { _busy = false; Refresh(); }
+            if (visit == _visit)
+            {
+                _busy = false;
+                Refresh();
+                if (IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null) FocusWorkspace();
+            }
         }
     }
 
     private void Display(AuthorStory? story)
     {
-        _story = story;
-        _conflict = _dirty = _saveWanted = _checking = false;
-        _debounce = -1;
-        _version++;
+        _searchRow.Hide();
+        _find.Text = "";
+        _editor.SetSearchText("");
         _filling = true;
         _editor.PlaceholderText = story != null ? "" : _project != null ? "工程中没有可显示的 .story 文稿。" :
             "选择工程目录，打开 .story 文稿。\n编辑后将自动检查语法、符号与分支。";
-        _editor.Text = _observedText = story?.Text ?? "";
+        _editor.Text = story?.Text ?? "";
         _editor.ClearUndoHistory();
         _filling = false;
+        AcceptBaseline(story);
         SelectCurrent();
-        RenderAnalysis(story?.Analysis);
         UpdatePosition();
+    }
+
+    // Only switching documents replaces the CodeEdit buffer. Reconnect,
+    // save receipts and reviewed conflicts keep selection, undo and scroll.
+    private void AcceptBaseline(AuthorStory? story)
+    {
+        _story = story;
+        _observedText = _editor.Text;
+        _dirty = story != null && _observedText != story.Text;
+        _conflict = _saveWanted = _checking = false;
+        _version++;
+        _debounce = _dirty && _project is { Writable: true } && _host.Connected ? 0 : -1;
+        RenderAnalysis(_dirty ? null : story?.Analysis);
         Refresh();
     }
 
@@ -528,13 +508,15 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             return;
         }
         _observedText = text;
+        bool wasDirty = _dirty;
         _dirty = text != _story.Text;
         _version++;
         _saveWanted = false;
         _debounce = _dirty && !_conflict ? .32 : -1;
-        RenderAnalysis(_dirty || _conflict ? null : _story.Analysis);
+        if (!_dirty && !_conflict) RenderAnalysis(_story.Analysis);
+        else if (_analysis != null) RenderAnalysis(null);
         if (_dirty && !_conflict) Status("草稿已修改，正在等待检查…");
-        Refresh();
+        if (_dirty != wasDirty) Refresh();
     }
 
     public override void _Process(double delta)
@@ -576,7 +558,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         Status("正在检查语法、符号和分支…");
         try
         {
-            var result = await _host.ReviewAsync(_story, _editor.Text);
+            var result = await _host.ReviewAsync(_story, _observedText);
             if (visit != _visit || version != _version || _observedText != _editor.Text) return;
             RenderAnalysis(result);
             if (_saveWanted && result.Proposal == null)
@@ -621,7 +603,6 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             string severity = issue.Severity == "warning" ? "警告" : "错误";
             string explanation = string.IsNullOrWhiteSpace(issue.Hint) ? issue.Message : issue.Hint;
             int row = _issues.AddItem($"{severity}    {where}第 {issue.Line} 行    {explanation}    ·    {issue.Code}");
-            _issues.SetItemCustomFgColor(row, issue.Severity == "warning" ? Gold : Rose);
             _issues.SetItemTooltip(row, issue.Message + "\n" + issue.Hint);
             int line = issue.Line - 1;
             if (here && line >= 0 && line < lineCount && _marked.Add(line))
@@ -633,14 +614,22 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         _preview.PlaceholderText = _story == null ? "打开文稿后可预览字面对白。" :
             analysis == null ? "完成检查后将更新预览。" : "当前文稿没有字面对白。";
         _tabs.SetTabTitle(0, $"诊断  {_issues.ItemCount}");
-        _tabs.SetTabTitle(1, $"结构  {_outline.ItemCount}");
+        _tabs.SetTabTitle(1, $"大纲  {_outline.ItemCount}");
+        ShowTools();
         if (analysis == null) return;
+        ColorIssues(analysis);
         if (_issues.ItemCount == 0)
         {
             _issues.AddItem("当前文稿未发现诊断", null, false);
-            Status("检查通过。对白预览仅展示字面内容。");
+            Status("文稿检查通过");
         }
         else Status($"发现 {_issues.ItemCount} 条诊断，单击或按 Enter 定位。", true);
+    }
+
+    private void ColorIssues(AuthorAnalysis analysis)
+    {
+        for (int i = 0; i < analysis.Diagnostics.Length; i++)
+            _issues.SetItemCustomFgColor(i, analysis.Diagnostics[i].Severity == "warning" ? _skin.Gold : _skin.Warning);
     }
 
     private void GoToIssue(long index)
@@ -663,11 +652,13 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             Jump(_analysis.Scenes[index].Line);
     }
 
-    private void Jump(int line)
+    private void Jump(int line, int column = 0, bool focus = true)
     {
-        if (_editor.IsVisibleInTree()) _editor.GrabFocus();
+        _editor.Deselect();
+        _editor.RemoveSecondaryCarets();
+        if (focus && _editor.IsVisibleInTree()) _editor.GrabFocus();
         _editor.SetCaretLine(Math.Clamp(line - 1, 0, _editor.GetLineCount() - 1));
-        _editor.SetCaretColumn(0);
+        _editor.SetCaretColumn(column);
         _editor.CenterViewportToCaret();
     }
 
@@ -704,16 +695,10 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             Ask("核对磁盘版本   ·   保留当前编辑内容",
                 $"仅更新比较基准，不写入文件。\n{disk.Root}\n{disk.Path}\n\n{disk.Text}", "用此版本比较", () =>
             {
-                _story = disk;
-                _conflict = false;
-                _dirty = _editor.Text != disk.Text;
-                _version++;
+                AcceptBaseline(disk);
                 bool writable = _project is { Writable: true } && _host.Connected;
-                _debounce = _dirty && writable ? 0 : -1;
-                RenderAnalysis(_dirty ? null : disk.Analysis);
                 Status(!_dirty ? "编辑内容与磁盘一致。" : writable ? "草稿已保留。按 Ctrl+S 核对新差异后保存。" :
                     "工程只读。草稿已保留，恢复写入权限后请重新连接。");
-                Refresh();
             });
         }
         catch (Exception e) { if (visit == _visit) Error(e); }
@@ -741,7 +726,7 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
             return;
         }
         _saveWanted = false;
-        string text = _editor.Text;
+        string text = _observedText;
         var original = _story;
         int count = _analysis.Diagnostics.Length;
         string title = count > 0 ? $"保存草稿   ·   仍有 {count} 条诊断" : "保存草稿   ·   核对差异";
@@ -753,6 +738,12 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
 
     private async void Save(AuthorStory original, string text, string proposal)
     {
+        if (_project is not { Writable: true } || !_host.Connected || original != _story ||
+            _project.Root != original.Root || text != _editor.Text || _analysis?.Proposal != proposal)
+        {
+            Status("文稿或连接已变化，请重新检查后保存。", true);
+            return;
+        }
         int visit = ++_visit;
         _saving = _busy = true;
         Refresh();
@@ -761,10 +752,9 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         {
             var saved = await _host.SaveAsync(original, text, proposal);
             if (visit != _visit) return;
-            int line = _editor.GetCaretLine(), column = _editor.GetCaretColumn();
-            Display(saved);
-            _editor.SetCaretLine(line);
-            _editor.SetCaretColumn(column);
+            if (saved.Root != original.Root || saved.Path != original.Path || saved.Text != text)
+                throw new AuthorRevisionConflictException();
+            AcceptBaseline(saved);
             Status(saved.Analysis.Diagnostics.Length == 0 ? "草稿已保存并回读。" : "草稿已保存，仍有诊断。");
         }
         catch (Exception e) { if (visit == _visit) HandleProposalFailure(e); }
@@ -790,15 +780,15 @@ internal sealed partial class AuthoringWorkbench : PanelContainer
         for (int line = 0; line < lines; line++)
         {
             string row = _details.GetLine(line);
-            var ink = row.StartsWith('+') ? new Color("d8eadc") :
-                row.StartsWith('-') ? new Color("f6d9d2") : Colors.Transparent;
+            var ink = row.StartsWith('+') ? new Color("3eaf7845") :
+                row.StartsWith('-') ? new Color("d75b5945") : Colors.Transparent;
             _details.SetLineBackgroundColor(line, ink);
         }
         _confirm.Text = approve;
         _confirmed = action;
         _body.Hide();
         _question.Show();
-        _cancel.GrabFocus();
+        if (IsVisibleInTree()) _cancel.GrabFocus();
     }
 
     private void FinishQuestion(bool approve)
