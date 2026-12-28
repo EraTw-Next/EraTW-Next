@@ -186,11 +186,11 @@ public partial class NextWorkbench
         var size = GetViewportRect().Size;
         // Decide from actual editor and preview widths in the active theme,
         // rather than dropping the choice sample at an arbitrary pixel width.
-        float requiredWidth = _appearanceEditors.GetCombinedMinimumSize().X +
+        bool showCard = EditingPalette && size.Y < 480 && size.X >= Mathf.Ceil(
+            _appearanceEditors.GetCombinedMinimumSize().X +
             _compactPreview.GetCombinedMinimumSize().X +
             _appearanceBody.GetThemeConstant("separation") +
-            _themeDrawer.GetThemeStylebox("panel").GetMinimumSize().X;
-        bool showCard = EditingPalette && size.Y < 480 && size.X >= Mathf.Ceil(requiredWidth);
+            _themeDrawer.GetThemeStylebox("panel").GetMinimumSize().X);
         if (showCard == _compactPreview.Visible) return;
         _fontSample.Reparent(showCard ? _compactPreviewColumn : _fontEditorRow, keepGlobalTransform: false);
         if (showCard) _compactPreviewColumn.MoveChild(_fontSample, 1);
@@ -234,8 +234,13 @@ public partial class NextWorkbench
 
     private void ApplyPalette()
     {
+        SetThemeRoles(_readingTheme, CurrentPalette);
+        PaintReadingSurfaces();
+    }
+
+    private void PaintReadingSurfaces()
+    {
         var p = CurrentPalette;
-        SetThemeRoles(_readingTheme, p);
         // Keep the caption stable while hover, press and focus remain distinct without color alone.
         var hover = Surface(p.Hover, 10, 5);
         hover.BorderWidthLeft = 4;

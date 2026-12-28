@@ -92,7 +92,16 @@ internal sealed partial class MediaSurface : TextureRect, IMediaSink
         if (_player?.Stream != null) _player.StreamPaused = _paused || FrameIndex < 0;
     }
 
-    public override void _Process(double delta)
+    public override void _Process(double delta) => Pump(delta);
+
+    // ProcessFrame resumes construction before _Process. Service an already
+    // playing soundtrack at that boundary, using only actual mixed samples.
+    internal void PumpBeforeBuild()
+    {
+        if (_playback != null && FrameIndex >= 0) Pump(0);
+    }
+
+    private void Pump(double delta)
     {
         if (_paused || _stream is not { } stream) return;
         stream.Pump(this, delta);

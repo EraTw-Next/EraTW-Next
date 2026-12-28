@@ -1,5 +1,4 @@
 #nullable enable
-using System.Text.Json;
 using Godot;
 
 public partial class NextWorkbench
@@ -18,14 +17,17 @@ public partial class NextWorkbench
             RenderingDevice.DeviceType.Cpu => false,
             _ => null
         };
-        GD.Print("ERATW_RENDER_DEVICE " + JsonSerializer.Serialize(new {
-            display, method = RenderingServer.GetCurrentRenderingMethod(),
-            driver = RenderingServer.GetCurrentRenderingDriverName(),
-            adapter = RenderingServer.GetVideoAdapterName(),
-            vendor = RenderingServer.GetVideoAdapterVendor(), deviceType = type.ToString(),
-            headless = display == "headless",
-            reportedHardware = hardware,
-            physicalPerformanceVerified = false
-        }));
+        // Avoid building a reflection-based serializer for a single startup record.
+        using var device = new Godot.Collections.Dictionary
+        {
+            ["display"] = display, ["method"] = RenderingServer.GetCurrentRenderingMethod(),
+            ["driver"] = RenderingServer.GetCurrentRenderingDriverName(),
+            ["adapter"] = RenderingServer.GetVideoAdapterName(),
+            ["vendor"] = RenderingServer.GetVideoAdapterVendor(), ["deviceType"] = type.ToString(),
+            ["headless"] = display == "headless",
+            ["reportedHardware"] = hardware is bool detected ? Variant.From(detected) : default,
+            ["physicalPerformanceVerified"] = false
+        };
+        GD.Print("ERATW_RENDER_DEVICE " + Json.Stringify(device, sortKeys: false));
     }
 }

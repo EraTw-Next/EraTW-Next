@@ -30,7 +30,8 @@ public partial class NextWorkbench
         foreach (var button in new[] { _worldOpen, _openSettings, _historyOpen, _themeOpen })
         {
             button.AddThemeFontSizeOverride("font_size", 15);
-            UiButtons.Style(button);
+            // ApplyWorkbenchChrome supplies all button states together.
+            button.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
         }
         _toolbarShell.Resized += FitModeStrip;
         FitModeStrip();

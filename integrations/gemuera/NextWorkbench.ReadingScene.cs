@@ -346,12 +346,13 @@ public partial class NextWorkbench
         _input.TextSubmitted += _ => SendText();
         entry.AddChild(_input); entry.AddChild(_send);
         BuildArtFirstTrim();
-        SetReadingType(NormalType);
         area.Resized += ReflowReadingScene;
         column.MinimumSizeChanged += ReflowCompactStage;
         _readingRail.Resized += PaintReadingRail;
         ReflowReadingScene();
-        ApplyPalette();
+        // The toolbar already installed the shared theme. BuildReadingSize
+        // applies the saved size once, including any edits during startup.
+        PaintReadingSurfaces();
         RenderChoices();
         RenderInput();
         return true;

@@ -284,9 +284,9 @@ internal sealed class DecoderRun : IDisposable
             _started = true;
         }
         finally { video.Release(); }
-        // Catch-up advances the lead limit. Use the remaining budget now,
-        // before the next UI tick, without crediting any unplayed samples.
-        if (index > 0 && budget > 0 && !info.HasAudioTail && _audio is { } ready)
+        // The decoder can deliver more PCM during the texture upload,
+        // including the first one. Reuse this pump's remaining budget.
+        if (budget > 0 && _audio is { } ready)
             FeedPcm(sink, info, ready, budget);
     }
 

@@ -96,8 +96,8 @@ public partial class NextWorkbench
     private async Task<bool> YieldBootFrame(bool budgeted = false, string? probe = null)
     {
         if (_closing || !IsInsideTree()) return false;
-        // The film pumps after ProcessFrame. Return to the tree between
-        // costly construction steps without flashing a new status label.
+        // Return to the tree between costly construction steps without
+        // flashing a new status label.
         if (_testBuildTheme && probe == "scene") SelectThemeDuringBuild();
         bool testClose = probe != null && probe == _closeDuringBuild;
         if (_traceProjection && _sampleStart != 0)
@@ -115,7 +115,9 @@ public partial class NextWorkbench
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if (testClose && _closing && _nativeMain == null) GD.Print($"ERATW_BOOT_CLOSE:PASS stage={probe}");
         _sampleStart = _buildSlice = System.Diagnostics.Stopwatch.GetTimestamp();
-        return IsInsideTree() && !_closing;
+        if (_closing || !IsInsideTree()) return false;
+        _boot.PumpBeforeBuild();
+        return true;
     }
 
     private async Task PrepareWorkbenchAsync(string path, bool explicitRoot)
